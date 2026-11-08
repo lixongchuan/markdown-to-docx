@@ -120,6 +120,10 @@ function setupChatLogic() {
                 body: JSON.stringify({ messages: chatHistory })
             });
 
+            if (!response.ok || !response.body) {
+                throw new Error(`服务返回 ${response.status}`);
+            }
+
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             let fullReply = '';
@@ -139,6 +143,13 @@ function setupChatLogic() {
                 fullReply += chunk;
                 aiContentEl.innerHTML = mdChat ? mdChat.render(fullReply) : fullReply;
                 messagesEl.scrollTop = messagesEl.scrollHeight;
+            }
+
+            // 空回复兜底：不要把空的 assistant 消息写进记忆
+            if (!fullReply.trim()) {
+                aiContentEl.innerHTML = '<span style="opacity:.6">（没有返回内容，再发一次试试）</span>';
+                chatHistory.pop();
+                return;
             }
 
             // 5. 🧠 记忆更新：添加 AI 完整回复
