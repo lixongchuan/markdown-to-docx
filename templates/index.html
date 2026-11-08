@@ -67,8 +67,6 @@
     <main class="main-container">
         <div id="editor-pane" class="pane editor-pane">
             <textarea id="markdown-input" placeholder="在此处粘贴您的 Markdown..."></textarea>
-            <!-- 诗歌彩蛋容器 -->
-            <div id="poetry-container" class="poetry-container"></div>
         </div>
 
         <div id="resizer" title="拖拽调整宽度"></div>
@@ -109,14 +107,6 @@
             </button>
         </div>
     </footer>
-    <!-- 广告牌内容 -->
-    <div id="ad-board" class="ad-board">
-        <div class="ad-content">
-            <h3>开发者冷知识</h3>
-            <p id="ad-fact">正在加载有趣的事实...</p>
-            <small>（动一动鼠标，继续您的创作）</small>
-        </div>
-    </div>
     <!-- 高级导出设置模态框 -->
     <div id="settings-overlay" class="login-overlay"></div>
     <div id="settings-modal" class="login-modal settings-modal">
@@ -292,6 +282,8 @@
     </div>
 
     <div id="toast-container"></div>
+    <!-- 弹幕诗句轨道（全视口覆盖，内容由 JS 动态插入） -->
+    <div id="poetry-container" class="poetry-container"></div>
 
 
     <!-- 🤖 AI 助手悬浮按钮 -->
@@ -355,10 +347,6 @@
                         <span class="desc">键盘敲击 Konami 秘籍 (↑↑↓↓←→←→ba)，见证魔法色彩。</span>
                     </li>
                     <li>
-                        <span class="key">静默的陪伴</span>
-                        <span class="desc">当你停下思考超过 30 秒，或许会有冷知识悄悄浮现。</span>
-                    </li>
-                    <li>
                         <span class="key">极客身份</span>
                         <span class="desc">在登录窗口选择你的力量源泉（咖啡或 Debug），解锁开发者铭牌。</span>
                     </li>
@@ -384,7 +372,7 @@
             <!-- Author Card Update -->
             <div class="author-card">
                 <!-- 头像自动获取 -->
-                <img src="https://img.bupang.xyz/pixiv/%E5%85%A8%E5%8E%8B%E7%BC%A9/%E5%8D%AF%E6%9C%88%E5%87%9D%E7%9C%B8.png" alt="LXC" class="author-avatar">
+                <img src="https://img.bupang.site/pixiv/%E5%85%A8%E5%8E%8B%E7%BC%A9/%E5%8D%AF%E6%9C%88%E5%87%9D%E7%9C%B8.png" alt="LXC" class="author-avatar" width="52" height="52" loading="lazy" onerror="this.onerror=null;this.src='/static/img/avatar.png';">
                 
                 <div class="author-info">
                     <strong>LXC</strong>
