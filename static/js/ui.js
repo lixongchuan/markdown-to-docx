@@ -19,8 +19,7 @@ export function initUI() {
 function setupEasterEggs() {
     setupLogoEgg();     // 1. Logo 点击 -> 像素模式
     setupKonamiCode();  // 2. 秘籍 -> 独角兽模式
-    setupAdBoard();     // 3. 闲置 -> 冷知识看板
-    setupPoetry();      // 4. 定时 -> 代码诗歌
+    setupPoetry();      // 3. 定时 -> 弹幕诗句
 }
 
 // 1. Logo 点击彩蛋 (像素模式)
@@ -36,7 +35,7 @@ function setupLogoEgg() {
         logo.classList.add('thinking'); // CSS 动画：跳动一下
         
         // 动画结束后移除类，方便下次跳动
-        setTimeout(() => logo.classList.remove('thinking'), 500);
+        setTimeout(() => logo.classList.remove('thinking'), 650);
 
         clearTimeout(resetTimer);
         
@@ -97,93 +96,70 @@ function setupKonamiCode() {
     });
 }
 
-// 3. 闲置彩蛋 (广告牌 )
-function setupAdBoard() {
-    const adBoard = document.getElementById('ad-board');
-    const factEl = document.getElementById('ad-fact');
-    
-    if (!adBoard) return;
-    
-    // --- 新增：暴露给控制台的调试命令 ---
-    window.showAd = () => {
-        console.log("🔧 [调试] 手动触发广告牌");
-        if(factEl) factEl.textContent = "Ctrl+C 和 Ctrl+V 是程序员最高效的开发工具。";
-        adBoard.classList.add('visible');
-    };
-    // ----------------------------------
-
-    const facts = [
-        "程序员最讨厌的两件事：写文档，和看别人不写文档。",
-        "你的代码在别人的电脑上运行不了？那叫 'Works on my machine' 认证。",
-        "Ctrl+C 和 Ctrl+V 是程序员最高效的开发工具。",
-        "一支 10 年经验的团队能把 Hello World 写出 100 种 Bug。",
-        "要理解递归，你首先需要理解递归。"
-    ];
-
-    adBoard.addEventListener('click', () => {
-        console.log("👋 用户关闭了广告牌");
-        adBoard.classList.remove('visible');
-    });
-    
-    let idleTimer;
-    const resetTimer = () => {
-        clearTimeout(idleTimer);
-        // 如果已经显示了，就不重置计时器了，直到用户手动关闭
-        if (adBoard.classList.contains('visible')) return; 
-
-        // ⏱️ 将闲置时间从 60000 改为 120000 (240秒) 方便你测试
-        idleTimer = setTimeout(() => {
-            console.log("😴 检测到闲置，触发广告牌...");
-            if(factEl) factEl.textContent = facts[Math.floor(Math.random() * facts.length)];
-            adBoard.classList.add('visible');
-        }, 240000); 
-    };
-    
-    ['mousemove', 'keydown', 'scroll', 'click'].forEach(evt => document.addEventListener(evt, resetTimer));
-    resetTimer();
-}
-
-// 4. 诗歌彩蛋 
+// 3. 弹幕诗句（低声部 · 极简）
 function setupPoetry() {
     const container = document.getElementById('poetry-container');
     if (!container) return;
 
     const lines = [
-        "Hello World, Hello You.",
-        "代码是写给人看的，顺便给机器运行。",
-        "没有什么是一个 console.log 解决不了的。",
+        "先让它跑起来。",
+        "注释是写给三个月后的自己。",
+        "删掉一行，比写十行更需要勇气。",
+        "写不出来的时候，去倒杯水。",
+        "Ctrl+S 是一种本能。",
+        "命名比实现更难。",
+        "能复现的问题，都不算问题。",
+        "今天的 bug，是昨天的自己留下的。"
     ];
 
-    // --- 新增：暴露给控制台的调试命令 ---
+    const FIRST_DELAY = 20000;   // 进页面后先安静 20 秒
+    const MIN_GAP = 45000;       // 之后 45~90 秒随机一条
+    const MAX_GAP = 90000;
+    const MIN_DURATION = 14;     // 单条漂移 14~20 秒
+    const MAX_DURATION = 20;
+
+    // --- 暴露给控制台的调试命令 ---
     window.showPoem = () => {
-        console.log("🔧 [调试] 手动触发诗歌");
+        console.log("🔧 [调试] 手动触发弹幕");
         triggerPoem(true); // true 表示强制显示，忽略输入状态
     };
 
     const triggerPoem = (force = false) => {
         // 🚫 限制检查：如果用户正在输入，暂不打扰
-        // 除非是强制触发 (force)
         if (!force && document.activeElement.tagName === 'TEXTAREA') {
-            console.log("🔕 [诗歌] 跳过：用户正在输入中...");
+            console.log("🔕 [弹幕] 跳过：用户正在输入中...");
             return;
         }
+        if (!force && document.hidden) return;
 
-        const lineText = lines[Math.floor(Math.random() * lines.length)];
         const el = document.createElement('div');
         el.className = 'poetry-line';
-        el.textContent = lineText;
-        
-        container.appendChild(el);
-        console.log(`📜 [诗歌] 显示: "${lineText}"`);
+        el.textContent = lines[Math.floor(Math.random() * lines.length)];
 
-        setTimeout(() => el.remove(), 6000);
+        // 纵向随机落在 16%~76% 视口高度，避开页头与底部按钮栏
+        el.style.top = (16 + Math.random() * 60).toFixed(1) + 'vh';
+
+        // 每条速度略有差异，观感更自然
+        const duration = MIN_DURATION + Math.random() * (MAX_DURATION - MIN_DURATION);
+        el.style.setProperty('--danmaku-duration', duration.toFixed(1) + 's');
+
+        container.appendChild(el);
+        el.addEventListener('animationend', () => el.remove());
+        console.log(`📜 [弹幕] ${el.textContent} (${duration.toFixed(1)}s)`);
     };
 
-    // ⏱️ 频率调整：改为 23秒 (23000ms)
-    setInterval(() => triggerPoem(false), 23000);
-    
-    // 初始化 3秒后先来一条
-    setTimeout(() => triggerPoem(false), 3000);
+    const scheduleNext = () => {
+        const gap = MIN_GAP + Math.random() * (MAX_GAP - MIN_GAP);
+        setTimeout(() => {
+            triggerPoem(false);
+            scheduleNext();
+        }, gap);
+    };
+
+    setTimeout(() => {
+        triggerPoem(false);
+        scheduleNext();
+    }, FIRST_DELAY);
 }
 
 // ==========================================
@@ -418,7 +394,7 @@ export function showToast(msg, type='success') {
     setTimeout(() => {
         toast.classList.remove('show');
         toast.addEventListener('transitionend', () => toast.remove());
-    }, 3000);
+    }, 3600);
 }
 
 // 🤪 标签页标题恶作剧 (优化版：即时触发 + 隐藏图标)

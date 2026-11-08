@@ -40,7 +40,7 @@ input:checked + .slider:before { transform: translateX(14px); }
     cursor: pointer; border: none; padding: 8px; color: var(--c-text-subtle);
     display: flex; align-items: center; justify-content: center; border-radius: 50%;
     background: var(--c-theme-icon-light-bg);
-    transition: background 0.3s ease, transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    transition: background 0.4s ease, transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 .theme-toggle:hover { transform: rotate(30deg) scale(1.1); color: var(--c-text); }
 
@@ -83,81 +83,61 @@ input:checked + .slider:before { transform: translateX(14px); }
 .toast {
     padding: 12px 20px; border-radius: 8px; color: white; font-size: 15px; font-weight: 500;
     box-shadow: 0 4px 12px var(--c-shadow); opacity: 0; transform: translateY(20px);
-    transition: all 0.4s cubic-bezier(0.21, 1.02, 0.73, 1); display: flex; align-items: center;
+    transition: opacity 0.5s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1); display: flex; align-items: center;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.success { background-color: #28a745; }
 .toast.error { background-color: #dc3545; }
 .toast.info { background-color: #6f42c1; border: 2px solid #5a32a3; }
 
-/* --- 广告牌 (修复版：强制全屏) --- */
-.ad-board {
-    position: fixed; /* 关键：从 absolute 改为 fixed，脱离文档流 */
-    top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0, 0, 0, 0.85); /* 背景更黑一点，突出主体 */
-    backdrop-filter: blur(10px);
-    display: flex; align-items: center; justify-content: center; text-align: center;
-    opacity: 0; visibility: hidden; 
-    transition: opacity 0.4s ease, visibility 0.4s ease;
-    z-index: 2100; /* 关键：层级要比设置框还高 */
-    cursor: pointer;
-}
-.ad-board.visible { opacity: 1; visibility: visible; }
-
-.ad-content {
-    padding: 40px; border-radius: 20px; 
-    background: var(--c-bg);
-    box-shadow: 0 0 50px rgba(111, 66, 193, 0.4); /* 紫色光晕 */
-    transform: scale(0.8) translateY(20px);
-    transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); /* 弹性动画 */
-    max-width: 90%; width: 450px;
-    border: 1px solid var(--c-border);
-}
-.ad-board.visible .ad-content { transform: scale(1) translateY(0); }
-
-.ad-content h3 { font-size: 26px; color: #6f42c1; margin: 0 0 20px 0; }
-.ad-content p { font-size: 20px; color: var(--c-text); line-height: 1.6; font-weight: 600; }
-.ad-content small { font-size: 13px; opacity: 0.6; display: block; margin-top: 30px; }
-
-
-/* --- 诗歌彩蛋 (增强版：高亮显示) --- */
-.poetry-container { 
-    position: fixed; /* 改为 fixed，不随内容滚动 */
-    bottom: 40px; right: 40px; /* 离边缘远一点，避开滚动条 */
-    max-width: 320px; 
-    pointer-events: none; 
-    z-index: 2000; 
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end; /*文字右对齐*/
-    gap: 10px;
+/* --- 弹幕诗句（低声部 · 极简） --- */
+.poetry-container {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;   /* 铺满视口，作为弹幕轨道 */
+    pointer-events: none;                   /* 绝不拦截鼠标 */
+    overflow: hidden;                       /* 防止出现横向滚动条 */
+    z-index: 1500;                          /* 低于模态框(1999+)，高于内容层 */
 }
 
 .poetry-line {
-    /* 样式重构：暗色极客风 */
-    background: linear-gradient(135deg, #6f42c1 0%, #4a2c85 100%);
-    color: #fff; /* 纯白文字 */
-    padding: 14px 20px; 
-    border-radius: 12px 12px 2px 12px; /* 气泡形状 */
-    font-size: 15px; 
-    font-weight: 500;
-    line-height: 1.5;
-    box-shadow: 0 8px 20px rgba(111, 66, 193, 0.3); /* 投影 */
-    border: 1px solid rgba(255,255,255,0.1);
-    
-    /* 动画 */
-    opacity: 0; 
-    transform: translateX(30px) scale(0.9);
-    animation: pop-in-out 6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    position: absolute;
+    left: 0;
+    white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 13px;
+    font-weight: 400;
+    letter-spacing: 0.02em;
+    color: var(--c-text);
+    opacity: 0;
+    text-shadow: 0 1px 2px var(--c-bg);     /* 压在文字上也能读清 */
+    will-change: transform, opacity;
+    animation: danmaku-drift var(--danmaku-duration, 16s) linear forwards;
 }
 
-/* 进场更明显的动画 */
-@keyframes pop-in-out {
-  0% { opacity: 0; transform: translateX(50px) scale(0.8); }
-  10% { opacity: 1; transform: translateX(0) scale(1); }
-  90% { opacity: 1; transform: translateX(0) scale(1); }
-  100% { opacity: 0; transform: translateY(-20px) scale(0.95); }
+/* 从右向左匀速横穿，全程低速，两端淡入淡出 */
+@keyframes danmaku-drift {
+    0%   { transform: translate3d(100vw, 0, 0); opacity: 0; }
+    10%  { opacity: 0.55; }
+    90%  { opacity: 0.55; }
+    100% { transform: translate3d(-110%, 0, 0); opacity: 0; }
 }
+
+/* 尊重系统"减少动态效果"设置：不做横移，只安静地淡入淡出 */
+@media (prefers-reduced-motion: reduce) {
+    .poetry-line {
+        left: auto;
+        right: 40px;
+        animation-name: danmaku-fade;
+        animation-timing-function: ease;
+    }
+}
+@keyframes danmaku-fade {
+    0%   { opacity: 0; }
+    12%  { opacity: 0.55; }
+    88%  { opacity: 0.55; }
+    100% { opacity: 0; }
+}
+
 
 /* 欢迎语 */
 .welcome-message {
@@ -172,14 +152,14 @@ input:checked + .slider:before { transform: translateX(14px); }
     position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0.8);
     background: var(--c-bg); border-radius: 20px; padding: 30px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3); z-index: 2000;
-    opacity: 0; visibility: hidden; transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    opacity: 0; visibility: hidden; transition: all 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
     max-width: 90%; width: 400px; text-align: center;
 }
 .login-modal.visible { opacity: 1; visibility: visible; transform: translate(-50%, -50%) scale(1); }
 .login-overlay {
     position: fixed; top: 0; left: 0; right: 0; bottom: 0;
     background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(10px);
-    z-index: 1999; opacity: 0; visibility: hidden; transition: opacity 0.4s;
+    z-index: 1999; opacity: 0; visibility: hidden; transition: opacity 0.5s ease;
 }
 .login-overlay.visible { opacity: 1; visibility: visible; }
 .login-modal h2 { color: #6f42c1; margin-bottom: 20px; font-size: 28px; }

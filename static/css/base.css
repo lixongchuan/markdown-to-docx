@@ -40,7 +40,7 @@ body {
     .header, .action-bar, #resizer, .editor-pane, 
     .login-modal, .login-overlay, #toast-container, 
     .theme-toggle, .welcome-message, .settings-modal, 
-    #settings-overlay, .poetry-container, #ad-board {
+    #settings-overlay, .poetry-container {
         display: none !important;
     }
 

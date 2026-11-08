@@ -35,7 +35,7 @@ body.pixel-mode textarea,
 body.pixel-mode .preview-pane,
 body.pixel-mode .btn,
 body.pixel-mode .toast,
-body.pixel-mode .ad-content {
+body.pixel-mode .poetry-line {
     font-family: 'Press Start 2P', cursive !important;
     line-height: 1.5;
 }

@@ -12,7 +12,10 @@
     z-index: 10;
 }
 .logo-area, .controls { display: flex; align-items: center; }
-.logo { font-size: 20px; font-weight: 600; cursor: pointer; transition: transform 0.3s ease; }
+.logo { font-size: 20px; font-weight: 600; cursor: pointer; transition: transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1); }
+/* Logo 点击反馈：原 JS 会加 .thinking，但此前没有对应样式，补一个很轻的下沉 */
+.logo.thinking { animation: logo-tap 0.65s cubic-bezier(0.22, 0.61, 0.36, 1); }
+@keyframes logo-tap { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-2px); } }
 .logo sup { font-size: 10px; opacity: 0.7; }
 
 /* --- 底部 Action Bar --- */
