@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
     <title>Markdown Master</title>
     
     <!-- 👇 新增：SVG 网页图标 (一个紫色的小 M) -->
@@ -37,7 +38,7 @@
                 <div class="control-group-icon" title="字体设置">
                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" y1="20" x2="15" y2="20"></line><line x1="12" y1="4" x2="12" y2="20"></line></svg>
                 </div>
-                <input type="range" id="font-size-slider" min="12" max="24" step="1" title="调节字体大小">
+                <input type="range" id="font-size-slider" min="12" max="24" step="1" title="调节字体大小" aria-label="编辑器字号">
                 <span id="font-size-display">16px</span>
             </div>
             <!-- 公式组 -->
@@ -291,6 +292,40 @@
                 保存配置
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
             </button>
+        </div>
+    </div>
+
+    <!-- 本地演示登录（不联网校验） -->
+    <div id="login-overlay" class="login-overlay"></div>
+    <div id="login-modal" class="login-modal login-dialog" role="dialog" aria-modal="true" aria-labelledby="login-title">
+        <div class="login-head">
+            <div>
+                <span class="login-kicker">Local Workspace</span>
+                <h2 id="login-title">选择工作区身份</h2>
+            </div>
+            <button id="close-login" class="modal-close" type="button" aria-label="关闭" title="关闭">×</button>
+        </div>
+        <p class="login-desc">演示登录：不会校验账号，也不会上传任何内容，选择只保存在当前浏览器。</p>
+        <div class="login-options" role="radiogroup" aria-label="工作区身份">
+            <button type="button" class="login-option" data-type="writer" role="radio" aria-checked="false">
+                <span class="option-badge" aria-hidden="true">W</span>
+                <span class="option-text"><strong>写作者</strong><small>日常写作、排版与 Word 导出</small></span>
+                <span class="option-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="login-option" data-type="developer" role="radio" aria-checked="false">
+                <span class="option-badge" aria-hidden="true">&lt;/&gt;</span>
+                <span class="option-text"><strong>开发者</strong><small>代码片段、Markdown 调试</small></span>
+                <span class="option-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="login-option" data-type="guest" role="radio" aria-checked="false">
+                <span class="option-badge" aria-hidden="true">G</span>
+                <span class="option-text"><strong>访客</strong><small>直接进入，快速体验编辑器</small></span>
+                <span class="option-check" aria-hidden="true">✓</span>
+            </button>
+        </div>
+        <div class="login-actions">
+            <button type="button" id="login-cancel" class="login-btn-text">取消</button>
+            <button type="button" id="login-submit" class="login-btn-primary">进入工作区</button>
         </div>
     </div>
 

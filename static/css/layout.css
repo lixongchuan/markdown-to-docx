@@ -119,3 +119,13 @@ textarea#markdown-input {
         bottom: 76px;
     }
 }
+
+/* --- 预览与聊天中的链接跟随主题 --- */
+.preview-pane a, .message.ai a { color: var(--c-accent); text-decoration: underline; text-underline-offset: 2px; }
+.preview-pane a:hover, .message.ai a:hover { color: var(--c-accent-hover); }
+.preview-pane blockquote {
+    margin: 1em 0;
+    padding: 2px 0 2px 12px;
+    border-left: 3px solid var(--c-border);
+    color: var(--c-text-subtle);
+}

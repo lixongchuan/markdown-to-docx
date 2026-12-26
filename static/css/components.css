@@ -88,7 +88,7 @@ input:checked + .slider:before { transform: translateX(14px); }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.success { background-color: #28a745; }
 .toast.error { background-color: #dc3545; }
-.toast.info { background-color: #6f42c1; border: 2px solid #5a32a3; }
+.toast.info { background-color: #3b6ea5; }
 
 /* --- 弹幕诗句（低声部 · 极简） --- */
 .poetry-container {
@@ -147,58 +147,174 @@ input:checked + .slider:before { transform: translateX(14px); }
 }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
-/* --- 登录模态框 --- */
+/* --- 模态框基础（设置 / 登录共用） --- */
 .login-modal {
-    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0.8);
-    background: var(--c-bg); border-radius: 20px; padding: 30px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3); z-index: 2000;
-    opacity: 0; visibility: hidden; transition: all 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
-    max-width: 90%; width: 400px; text-align: center;
+    position: fixed; top: 50%; left: 50%;
+    transform: translate(-50%, -48%) scale(0.98);
+    background: var(--c-bg);
+    border: 1px solid var(--c-border);
+    border-radius: 14px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+    z-index: 2000;
+    opacity: 0; visibility: hidden;
+    transition: opacity 0.16s ease, transform 0.18s ease, visibility 0.16s;
+    max-width: 92vw;
+    width: 440px;
+    max-height: 90vh;
+    text-align: left;
+    box-sizing: border-box;
 }
-.login-modal.visible { opacity: 1; visibility: visible; transform: translate(-50%, -50%) scale(1); }
+.login-modal.visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, -50%) scale(1);
+}
 .login-overlay {
-    position: fixed; top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(10px);
-    z-index: 1999; opacity: 0; visibility: hidden; transition: opacity 0.5s ease;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.42);
+    z-index: 1999;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.16s ease;
 }
 .login-overlay.visible { opacity: 1; visibility: visible; }
-.login-modal h2 { color: #6f42c1; margin-bottom: 20px; font-size: 28px; }
-.login-modal p { color: var(--c-text); margin-bottom: 25px; font-size: 18px; line-height: 1.6; }
-.login-options { display: flex; flex-direction: column; gap: 15px; margin-bottom: 25px; }
-.login-option {
-    padding: 15px; background: var(--c-bg-alt); border: 1px solid var(--c-border);
-    border-radius: 10px; cursor: pointer; transition: all 0.3s ease; font-weight: 500; font-size: 16px;
-}
-.login-option:hover { transform: translateY(-3px); box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1); border-color: #6f42c1; }
-.login-option.selected { background: rgba(111, 66, 193, 0.1); border-color: #6f42c1; box-shadow: 0 0 15px rgba(111, 66, 193, 0.2); }
-.login-modal button#login-submit {
-    background: #6f42c1; color: white; border: none; padding: 12px 30px;
-    border-radius: 50px; font-size: 16px; font-weight: 600; cursor: pointer;
-    transition: all 0.3s; box-shadow: 0 5px 15px rgba(111, 66, 193, 0.4);
-}
-.login-modal button#login-submit:hover { transform: scale(1.05); box-shadow: 0 7px 20px rgba(111, 66, 193, 0.6); }
-.login-modal .close-btn {
-    position: absolute; top: 15px; right: 15px; background: none; border: none;
-    font-size: 24px; cursor: pointer; color: var(--c-text-subtle); transition: transform 0.3s;
-}
-.login-modal .close-btn:hover { transform: rotate(90deg); color: #6f42c1; }
 
-/* 魔法认证特效 */
-.magic-effect { animation: magicPulse 2s ease; }
-@keyframes magicPulse {
-    0% { box-shadow: inset 0 0 0 0 rgba(111, 66, 193, 0.4); }
-    50% { box-shadow: inset 0 0 100px 50px rgba(111, 66, 193, 0.1); }
-    100% { box-shadow: inset 0 0 0 0 rgba(111, 66, 193, 0); }
+/* --- 本地演示登录 --- */
+.login-dialog { padding: 22px 24px 20px; }
+.login-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
 }
+.login-kicker {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--c-text-subtle);
+    margin-bottom: 4px;
+}
+.login-dialog h2 {
+    margin: 0;
+    font-size: 20px;
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--c-text);
+    letter-spacing: -0.01em;
+}
+.login-desc {
+    margin: 0 0 16px;
+    color: var(--c-text-subtle);
+    font-size: 13px;
+    line-height: 1.6;
+}
+.modal-close {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--c-text-subtle);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+.modal-close:hover { background: var(--c-bg-alt); color: var(--c-text); }
+.modal-close:focus-visible,
+.login-option:focus-visible,
+.login-btn-primary:focus-visible,
+.login-btn-text:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
+
+.login-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 18px;
+}
+.login-option {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 10px 12px;
+    background: var(--c-bg-alt);
+    border: 1px solid var(--c-border);
+    border-radius: 10px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--c-text);
+    font: inherit;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.login-option:hover { border-color: var(--c-text-subtle); }
+.login-option.selected {
+    border-color: var(--c-accent);
+    background: rgba(var(--c-accent-rgb), 0.08);
+}
+.option-badge {
+    width: 30px;
+    height: 30px;
+    flex: 0 0 auto;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--c-bg);
+    border: 1px solid var(--c-border);
+    color: var(--c-text-subtle);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+}
+.login-option.selected .option-badge { color: var(--c-accent); border-color: var(--c-accent); }
+.option-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.option-text strong { font-size: 14px; font-weight: 600; color: var(--c-text); }
+.option-text small { font-size: 12px; line-height: 1.4; color: var(--c-text-subtle); }
+.option-check { color: var(--c-accent); font-size: 13px; font-weight: 700; opacity: 0; }
+.login-option.selected .option-check { opacity: 1; }
+
+.login-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.login-btn-text {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--c-text-subtle);
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+.login-btn-text:hover { background: var(--c-bg-alt); color: var(--c-text); }
+.login-btn-primary {
+    border: 1px solid var(--c-accent);
+    background: var(--c-accent);
+    color: #fff;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.login-btn-primary:hover { background: var(--c-accent-hover); border-color: var(--c-accent-hover); }
 
 /* --- 高级设置模态框设计 --- */
 .settings-modal {
     width: 680px; /* 更宽，更舒展 */
     padding: 0;
     max-width: 90vw;
-    background: #fff;
-    border-radius: 16px; /* 更大圆角 */
-    box-shadow: 0 20px 50px -10px rgba(0,0,0,0.15); /* 柔和的高级阴影 */
+    background: var(--c-bg);
+    border-radius: 16px;
+    box-shadow: 0 20px 50px -10px rgba(0,0,0,0.18);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -248,13 +364,15 @@ input:checked + .slider:before { transform: translateX(14px); }
     border: none;
 }
 .tab-btn svg { opacity: 0.7; }
-.tab-btn:hover { background: rgba(0,0,0,0.03); color: var(--c-text); }
-.tab-btn.active { background: #fff; color: var(--c-accent); box-shadow: 0 2px 5px rgba(0,0,0,0.05); font-weight: 600; }
+.tab-btn:hover { background: rgba(var(--c-accent-rgb), 0.07); color: var(--c-text); }
+.tab-btn.active { background: var(--c-bg); color: var(--c-accent); box-shadow: 0 2px 5px rgba(0,0,0,0.06); font-weight: 600; }
 
 .settings-content-modern {
     flex: 1;
     padding: 32px;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
 }
 
 /* --- 控件美化 --- */
@@ -270,7 +388,7 @@ input:checked + .slider:before { transform: translateX(14px); }
     display: flex; align-items: center; gap: 10px; width: 100%; justify-content: center;
 }
 .page-inner {
-    width: 140px; height: 180px; background: #fff; border: 1px solid var(--c-border);
+    width: 140px; height: 180px; background: var(--c-bg); border: 1px solid var(--c-border);
     box-shadow: 0 4px 12px rgba(0,0,0,0.05); display: flex; align-items: center; justify-content: center;
     border-radius: 4px;
 }
@@ -278,10 +396,10 @@ input:checked + .slider:before { transform: translateX(14px); }
 
 .margin-input input {
     width: 60px; text-align: center; font-family: var(--font-mono); font-size: 13px;
-    padding: 6px; border-radius: 6px; border: 1px solid transparent; background: #fff;
+    padding: 6px; border-radius: 6px; border: 1px solid transparent; background: var(--c-bg);
     box-shadow: 0 1px 3px rgba(0,0,0,0.1); transition: all 0.2s; color: var(--c-text);
 }
-.margin-input input:focus { border-color: var(--c-accent); transform: scale(1.05); box-shadow: 0 4px 12px rgba(var(--c-accent-rgb), 0.2); }
+.margin-input input:focus { border-color: var(--c-accent); box-shadow: 0 0 0 3px rgba(var(--c-accent-rgb), 0.15); }
 
 /* 现代网格布局 */
 .settings-grid-modern {
@@ -303,7 +421,8 @@ select, .modern-input {
     font-size: 14px;
     transition: all 0.2s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
-select:hover, .modern-input:hover { background-color: rgba(0,0,0,0.05); }
+select:hover, .modern-input:hover { background-color: rgba(var(--c-accent-rgb), 0.06); }
+select option { background: var(--c-bg); color: var(--c-text); }
 select:focus, .modern-input:focus {
     background-color: var(--c-bg);
     border-color: var(--c-accent);
@@ -340,7 +459,7 @@ select:focus, .modern-input:focus {
 .btn-primary-modern:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(var(--c-accent-rgb), 0.4); }
 .btn-primary-modern:active { transform: translateY(0); }
 
-/* Tab 内容切换动画 */
-.tab-pane { display: none; animation: slideIn 0.2s ease-out; }
-.tab-pane.active { display: block; }
-@keyframes slideIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+/* Tab 内容切换（只做轻量淡入，避免整块重排） */
+.tab-pane { display: none; }
+.tab-pane.active { display: block; animation: paneFade 0.12s ease-out; }
+@keyframes paneFade { from { opacity: 0; } to { opacity: 1; } }

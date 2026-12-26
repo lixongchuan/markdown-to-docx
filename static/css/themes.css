@@ -1,5 +1,11 @@
+html.dark-mode {
+    background-color: #161b22;
+    color-scheme: dark;
+}
+
 /* --- 深色模式变量 --- */
 body.dark-mode {
+    color-scheme: dark;
     --c-bg: #0d1117;
     --c-bg-alt: #161b22;
     --c-border: #30363d;
@@ -7,6 +13,7 @@ body.dark-mode {
     --c-text-subtle: #8b949e;
     --c-accent: #58a6ff;
     --c-accent-hover: #79b8ff;
+    --c-accent-rgb: 88, 166, 255;
     --c-code-bg: #161b22;
     --c-code-toolbar: #30363d;
     --c-shadow: rgba(255, 255, 255, 0.1);

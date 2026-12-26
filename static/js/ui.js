@@ -1,10 +1,18 @@
 // static/js/ui.js
 import { initSettingsPersistence, saveSettings, resetSettings } from './settings.js';
 
+const PROFILE_KEY = 'mdMasterProfile';
+const PROFILES = {
+    writer: { label: '写作者' },
+    developer: { label: '开发者' },
+    guest: { label: '访客' },
+};
+
 export function initUI() {
     setupTheme();
     setupResizer();
-    setupModals();      
+    setupModals();
+    setupLogin();
     setupFontSize();    
     setupWelcomeMessage();
     setupSidebar();
@@ -173,15 +181,50 @@ function setupFontSize() {
     const display = document.getElementById('font-size-display');
     const root = document.documentElement;
     if (!slider || !display) return;
-    const savedSize = localStorage.getItem('editorFontSize') || 16;
+
+    let savedSize = '16';
+    try {
+        savedSize = localStorage.getItem('editorFontSize') || '16';
+    } catch (err) {
+        // ignore storage errors
+    }
     slider.value = savedSize;
     display.textContent = `${savedSize}px`;
     root.style.setProperty('--editor-font-size', `${savedSize}px`);
+
+    let applyTimer = null;
+    let saveTimer = null;
+    const applySize = (size) => root.style.setProperty('--editor-font-size', `${size}px`);
+    const persist = (size) => {
+        try {
+            localStorage.setItem('editorFontSize', size);
+        } catch (err) {
+            // ignore storage errors
+        }
+    };
+
     slider.addEventListener('input', (e) => {
         const size = e.target.value;
-        root.style.setProperty('--editor-font-size', `${size}px`);
+        // 拖动时只更新数值，代价较高的整页字号重排合并到停顿/松手后执行
         display.textContent = `${size}px`;
-        localStorage.setItem('editorFontSize', size);
+        if (applyTimer) clearTimeout(applyTimer);
+        applyTimer = setTimeout(() => {
+            applyTimer = null;
+            applySize(size);
+        }, 140);
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => {
+            saveTimer = null;
+            persist(size);
+        }, 300);
+    });
+
+    slider.addEventListener('change', (e) => {
+        const size = e.target.value;
+        if (applyTimer) { clearTimeout(applyTimer); applyTimer = null; }
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        applySize(size);
+        persist(size);
     });
 }
 
@@ -235,97 +278,150 @@ function setupModals() {
         });
     });
 
-    // 登录模态框
-    const loginBtn = document.getElementById('login-btn');
-    if (loginBtn) {
-        if (!document.getElementById('login-modal')) createLoginModalDOM();
-        const loginModal = document.getElementById('login-modal');
-        const loginOverlay = document.getElementById('login-overlay');
-        const closeLoginBtn = document.getElementById('close-login');
-        const loginSubmitBtn = document.getElementById('login-submit');
-        const loginOptions = document.querySelectorAll('.login-option');
-
-        const toggleLogin = (show) => {
-            if (show) {
-                loginModal.classList.add('visible');
-                loginOverlay.classList.add('visible');
-            } else {
-                loginModal.classList.remove('visible');
-                loginOverlay.classList.remove('visible');
-            }
-        };
-
-        loginBtn.addEventListener('click', () => toggleLogin(true));
-        if(closeLoginBtn) closeLoginBtn.addEventListener('click', () => toggleLogin(false));
-        if(loginOverlay) loginOverlay.addEventListener('click', () => toggleLogin(false));
-        
-        loginOptions.forEach(opt => {
-            opt.addEventListener('click', () => {
-                loginOptions.forEach(o => o.classList.remove('selected'));
-                opt.classList.add('selected');
-            });
-        });
-
-        if(loginSubmitBtn) {
-            loginSubmitBtn.addEventListener('click', () => {
-                const selected = document.querySelector('.login-option.selected');
-                if (!selected) return showToast('请选择一种认证方式', 'error');
-                
-                // 登录成功彩蛋效果
-                const type = selected.dataset.type; // 'coffee' or 'debug'
-                let msg = '认证成功！开发者模式已激活';
-                if(type === 'coffee') msg = '☕ 咖啡因注入完毕！精力充沛';
-                if(type === 'debug') msg = '🐞 捕虫网已就绪！';
-                if(type === 'i') msg = '你可以了解我吗?点i';
-
-                showToast(msg, 'success');
-                toggleLogin(false);
-                loginBtn.innerHTML = `
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
-                    <span>Dev User</span>
-                `;
-                // 给按钮加个特效类
-                loginBtn.classList.add('magic-effect');
-            });
-        }
-    }
 }
 
-function createLoginModalDOM() {
-    const overlay = document.createElement('div');
-    overlay.id = 'login-overlay';
-    overlay.className = 'login-overlay';
-    const modal = document.createElement('div');
-    modal.id = 'login-modal';
-    modal.className = 'login-modal';
-    modal.innerHTML = `
-        <button id="close-login" class="close-btn">×</button>
-        <h2>开发者专属登录</h2>
-        <p>选择您的认证方式以继续</p>
-        <div class="login-options">
-            <div class="login-option" data-type="coffee">☕ 咖啡因认证</div>
-            <div class="login-option" data-type="debug">🐞 调试模式认证</div>
-            <div class="login-option" data-type="i">开发者专属认证i</div>
-        </div>
-        <button id="login-submit">开始认证</button>
-    `;
-    document.body.appendChild(overlay);
-    document.body.appendChild(modal);
+function setupLogin() {
+    const loginBtn = document.getElementById('login-btn');
+    const modal = document.getElementById('login-modal');
+    const overlay = document.getElementById('login-overlay');
+    if (!loginBtn || !modal || !overlay) return;
+
+    const closeBtn = document.getElementById('close-login');
+    const cancelBtn = document.getElementById('login-cancel');
+    const submitBtn = document.getElementById('login-submit');
+    const options = Array.from(document.querySelectorAll('.login-option'));
+    let currentRole = null;
+
+    const readSavedRole = () => {
+        try {
+            const role = localStorage.getItem(PROFILE_KEY);
+            return PROFILES[role] ? role : null;
+        } catch (err) {
+            return null;
+        }
+    };
+
+    const updateButton = (role) => {
+        const span = loginBtn.querySelector('span');
+        if (!span) return;
+        if (role && PROFILES[role]) {
+            span.textContent = PROFILES[role].label;
+            loginBtn.classList.add('logged-in');
+            loginBtn.title = `本地演示身份：${PROFILES[role].label}`;
+        } else {
+            span.textContent = '登录 / 注册';
+            loginBtn.classList.remove('logged-in');
+            loginBtn.title = '本地演示登录';
+        }
+    };
+
+    const selectRole = (role) => {
+        currentRole = PROFILES[role] ? role : null;
+        options.forEach((opt) => {
+            const selected = opt.dataset.type === currentRole;
+            opt.classList.toggle('selected', selected);
+            opt.setAttribute('aria-checked', String(selected));
+        });
+        if (submitBtn) {
+            submitBtn.textContent = currentRole ? `以${PROFILES[currentRole].label}身份进入` : '进入工作区';
+        }
+    };
+
+    const open = () => {
+        selectRole(readSavedRole() || 'writer');
+        modal.classList.add('visible');
+        overlay.classList.add('visible');
+        const selected = modal.querySelector('.login-option.selected');
+        if (selected) selected.focus({ preventScroll: true });
+    };
+
+    const close = () => {
+        modal.classList.remove('visible');
+        overlay.classList.remove('visible');
+    };
+
+    options.forEach((opt) => {
+        opt.addEventListener('click', () => selectRole(opt.dataset.type));
+    });
+
+    loginBtn.addEventListener('click', open);
+    if (closeBtn) closeBtn.addEventListener('click', close);
+    if (cancelBtn) cancelBtn.addEventListener('click', close);
+    overlay.addEventListener('click', close);
+
+    if (submitBtn) {
+        submitBtn.addEventListener('click', () => {
+            if (!currentRole) {
+                showToast('请先选择一种身份', 'error');
+                return;
+            }
+            try {
+                localStorage.setItem(PROFILE_KEY, currentRole);
+            } catch (err) {
+                // ignore storage errors
+            }
+            updateButton(currentRole);
+            close();
+            showToast(`已进入工作区：${PROFILES[currentRole].label}（本地演示）`, 'success');
+        });
+    }
+
+    updateButton(readSavedRole());
 }
 
 function setupTheme() {
     const toggle = document.getElementById('theme-toggle');
     const body = document.body;
+    const root = document.documentElement;
     const lightIcon = document.getElementById('theme-icon-light');
     const darkIcon = document.getElementById('theme-icon-dark');
-    const saved = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    if (saved === 'dark') body.classList.add('dark-mode');
-    updateThemeIcons(saved === 'dark', lightIcon, darkIcon);
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+
+    let saved = null;
+    try {
+        saved = localStorage.getItem('theme');
+    } catch (err) {
+        saved = null;
+    }
+    let current = (saved === 'dark' || saved === 'light')
+        ? saved
+        : (media.matches ? 'dark' : 'light');
+
+    const applyTheme = (theme) => {
+        const isDark = theme === 'dark';
+        body.classList.toggle('dark-mode', isDark);
+        root.classList.toggle('dark-mode', isDark);
+        updateThemeIcons(isDark, lightIcon, darkIcon);
+        if (toggle) {
+            toggle.setAttribute('aria-pressed', String(isDark));
+            toggle.setAttribute('aria-label', isDark ? '切换到浅色主题' : '切换到深色主题');
+            toggle.title = isDark ? '切换到浅色主题' : '切换到深色主题';
+        }
+    };
+
+    applyTheme(current);
+
     if (toggle) {
         toggle.addEventListener('click', () => {
-            const isDark = body.classList.toggle('dark-mode');
-            localStorage.setItem('theme', isDark ? 'dark' : 'light');
-            updateThemeIcons(isDark, lightIcon, darkIcon);
+            current = current === 'dark' ? 'light' : 'dark';
+            try {
+                localStorage.setItem('theme', current);
+            } catch (err) {
+                // ignore storage errors
+            }
+            applyTheme(current);
+        });
+    }
+
+    if (media.addEventListener) {
+        media.addEventListener('change', (e) => {
+            try {
+                if (localStorage.getItem('theme')) return;
+            } catch (err) {
+                return;
+            }
+            current = e.matches ? 'dark' : 'light';
+            applyTheme(current);
         });
     }
 }
