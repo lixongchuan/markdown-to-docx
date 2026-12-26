@@ -147,6 +147,30 @@ class DocxServiceTests(unittest.TestCase):
         self.assertEqual(code_table.cell(1, 0).text, 'print("hello")\nprint(2)')
         self.assertEqual(code_table.cell(1, 0).paragraphs[0].style.name, 'CodeBlockText')
 
+    def test_heading_font_setting_removes_theme_overrides(self):
+        doc = build_doc('# 大标题\n\n## 二级标题\n\n正文', {
+            'heading_font': 'yahei',
+            'body_font': 'kai',
+        })
+        for name in ('Heading 1', 'Heading 2'):
+            style = doc.styles[name]
+            rfonts = style.element.rPr.rFonts
+            attrs = {key.split('}')[-1]: value for key, value in rfonts.attrib.items()}
+            self.assertEqual(attrs.get('ascii'), 'Microsoft YaHei')
+            self.assertEqual(attrs.get('eastAsia'), '微软雅黑')
+            self.assertNotIn('asciiTheme', attrs)
+            self.assertNotIn('hAnsiTheme', attrs)
+            self.assertNotIn('eastAsiaTheme', attrs)
+            self.assertNotIn('cstheme', attrs)
+            color = style.element.rPr.find(qn('w:color'))
+            self.assertIsNotNone(color)
+            self.assertEqual(color.get(qn('w:val')), '000000')
+            self.assertIsNone(color.get(qn('w:themeColor')))
+
+        body_style = doc.styles['Normal']
+        body_attrs = {key.split('}')[-1]: value for key, value in body_style.element.rPr.rFonts.attrib.items()}
+        self.assertEqual(body_attrs.get('eastAsia'), '楷体')
+
     def test_config_validation_and_orientation(self):
         cfg = normalize_config({
             'font_size': 'abc',

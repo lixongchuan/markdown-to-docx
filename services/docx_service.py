@@ -899,6 +899,12 @@ class DocxGenerator:
         style.font.bold = bold
         if color is not None:
             style.font.color.rgb = color
+            # 内置标题样式带 themeColor/themeShade，会覆盖显式颜色，必须清除
+            rpr = style.element.get_or_add_rPr()
+            color_el = rpr.find(qn('w:color'))
+            if color_el is not None:
+                for attr in ('themeColor', 'themeShade', 'themeTint'):
+                    color_el.attrib.pop(qn('w:' + attr), None)
         self._write_rfonts(style.element.get_or_add_rPr(), font_config)
 
     @staticmethod
@@ -907,6 +913,9 @@ class DocxGenerator:
         if rfonts is None:
             rfonts = OxmlElement('w:rFonts')
             rpr.insert(0, rfonts)
+        # 移除主题字体属性，否则 Word 会优先使用模板主题字体而忽略显式字体设置
+        for attr in ('asciiTheme', 'hAnsiTheme', 'eastAsiaTheme', 'cstheme'):
+            rfonts.attrib.pop(qn('w:' + attr), None)
         rfonts.set(qn('w:ascii'), font_config['west'])
         rfonts.set(qn('w:hAnsi'), font_config['west'])
         rfonts.set(qn('w:eastAsia'), font_config['east'])
