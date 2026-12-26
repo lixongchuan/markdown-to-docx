@@ -5,7 +5,7 @@ import unittest
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.oxml.ns import qn
 
 from services.docx_service import DocxGenerator, normalize_config
@@ -106,8 +106,8 @@ class DocxServiceTests(unittest.TestCase):
         self.assertTrue(hr)
 
         texts = [p.text for p in paragraphs if p.text.strip()]
-        self.assertTrue(any(t.startswith('●\t项1') for t in texts))
-        self.assertTrue(any(t.startswith('○\t子项A') for t in texts))
+        self.assertTrue(any(t.startswith('•\t项1') for t in texts))
+        self.assertTrue(any(t.startswith('◦\t子项A') for t in texts))
         self.assertTrue(any(t.startswith('3.\t有序3') for t in texts))
         self.assertTrue(any(t.startswith('4.\t有序4') for t in texts))
         self.assertTrue(any(t.startswith('☐\t待办') for t in texts))
@@ -115,8 +115,43 @@ class DocxServiceTests(unittest.TestCase):
         self.assertFalse(any('[ ]' in t or '[x]' in t for t in texts))
         self.assertIn('多段续', '\n'.join(texts))
         cont = [p for p in paragraphs if p.text == '多段续'][0]
-        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.58, places=2)
+        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.34, places=2)
         self.assertEqual(cont.paragraph_format.first_line_indent, Pt(0))
+
+    def test_heading_has_no_bullet_and_show_bullets_toggle(self):
+        md = (
+            '# 一级标题\n\n'
+            '## 二级标题\n\n'
+            '- 并列句子 A\n'
+            '- 并列句子 B\n'
+            '  - 子项 C\n\n'
+            '1. 编号项\n'
+        )
+        # 默认：标题无符号，列表使用更轻的圆点
+        doc = build_doc(md)
+        heading = [p for p in doc.paragraphs if p.text == '一级标题'][0]
+        self.assertFalse(heading.text.startswith(('•', '●', '◦', '▪')))
+        self.assertNotIn('numPr', heading._p.xml)
+        list_items = [p for p in doc.paragraphs if '并列句子' in p.text]
+        self.assertEqual(list_items[0].text, '•\t并列句子 A')
+        marker_run = list_items[0].runs[0]
+        self.assertEqual(marker_run.font.color.rgb, RGBColor(0x59, 0x59, 0x59))
+        self.assertEqual(marker_run.font.name, 'Arial')
+        nested = [p for p in doc.paragraphs if '子项 C' in p.text][0]
+        self.assertEqual(nested.text, '◦\t子项 C')
+
+        # 关闭圆点：无序列表项不再输出符号，仍保留层级缩进；有序编号保留
+        doc_off = build_doc(md, {'show_bullets': '0'})
+        texts = [p.text for p in doc_off.paragraphs if p.text.strip()]
+        self.assertIn('并列句子 A', texts)
+        self.assertIn('并列句子 B', texts)
+        self.assertIn('子项 C', texts)
+        self.assertIn('1.\t编号项', texts)
+        self.assertFalse(any(t.startswith(('•', '●', '◦', '▪')) for t in texts))
+        bullet_para = [p for p in doc_off.paragraphs if p.text == '并列句子 A'][0]
+        self.assertAlmostEqual(bullet_para.paragraph_format.left_indent.inches, 0.34, places=2)
+        self.assertEqual(bullet_para.paragraph_format.first_line_indent, Pt(0))
+        self.assertEqual(normalize_config({'show_bullets': '0'})['show_bullets'], False)
 
     def test_table_and_code_block(self):
         md = (

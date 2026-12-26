@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS = {
     code_font: 'courier',
     font_size: '12',
     page_number: '1',
+    show_bullets: '1',
 };
 
 function idFor(key) {

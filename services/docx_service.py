@@ -44,7 +44,9 @@ logger = logging.getLogger(__name__)
 
 EMU_PER_INCH = 914400
 MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
-BULLETS = ('●', '○', '■')
+BULLETS = ('•', '◦', '▪')
+BULLET_COLOR = RGBColor(0x59, 0x59, 0x59)
+BULLET_FONT = {'west': 'Arial', 'east': 'Arial'}
 CODE_BG = 'F2F2F2'
 CODE_HEADER_BG = 'E1E4E8'
 TABLE_HEADER_BG = 'E7E6E6'
@@ -104,6 +106,7 @@ def normalize_config(raw: dict | None) -> dict:
     if indent_style in ('first_line_2', 'none'):
         cfg['indent_style'] = indent_style
     cfg['page_number'] = _to_bool(c.get('page_number'), cfg['page_number'])
+    cfg['show_bullets'] = _to_bool(c.get('show_bullets'), cfg['show_bullets'])
     return cfg
 
 
@@ -418,6 +421,13 @@ class DocxGenerator:
     def _add_heading(self, inline_token, level: int):
         level = max(1, min(6, level))
         p = self.doc.add_paragraph(style=f'Heading {level}')
+        # 标题明确不使用项目符号/编号，也不继承悬挂缩进
+        pPr = p._p.get_or_add_pPr()
+        numPr = pPr.find(qn('w:numPr'))
+        if numPr is not None:
+            pPr.remove(numPr)
+        p.paragraph_format.left_indent = Inches(0)
+        p.paragraph_format.first_line_indent = Pt(0)
         content = (inline_token.content or '').strip()
         if content in SPECIAL_CENTERED_KEYWORDS:
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -472,32 +482,48 @@ class DocxGenerator:
 
         task_state = self._extract_task_state(inline_token) if is_first else None
 
-        p = self.doc.add_paragraph(style='ListParagraphVisual')
+        marker = ''
+        marker_kind = None
         if is_first:
-            left_indent = 0.3 + level * 0.28
+            if task_state is not None:
+                marker = '☑' if task_state else '☐'
+                marker_kind = 'task'
+            elif info['type'] == 'bullet':
+                if self.config['show_bullets']:
+                    marker = BULLETS[level % len(BULLETS)]
+                    marker_kind = 'bullet'
+            else:
+                marker = f"{info['index']}."
+                marker_kind = 'number'
+            info['first_para'] = False
+
+        p = self.doc.add_paragraph(style='ListParagraphVisual')
+        left_indent = 0.34 + level * 0.30
+        if is_first and marker:
+            # 悬挂缩进：标记在左，正文统一从 left_indent 对齐，换行也准确对齐
             p.paragraph_format.left_indent = Inches(left_indent)
             p.paragraph_format.first_line_indent = Inches(-0.28)
             p.paragraph_format.tab_stops.add_tab_stop(
                 Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES
             )
         else:
-            # 列表项内的续段与首段文字对齐，不再缩进出悬挂
-            p.paragraph_format.left_indent = Inches(0.58 + level * 0.28)
+            # 无标记项（续段或关闭圆点后的无序列表）保持层级缩进，不做悬挂
+            p.paragraph_format.left_indent = Inches(left_indent)
             p.paragraph_format.first_line_indent = Inches(0)
-        p.paragraph_format.space_after = Pt(2)
+        p.paragraph_format.space_after = Pt(3)
 
-        marker = ''
-        if is_first:
-            if task_state is not None:
-                marker = '☑' if task_state else '☐'
-            elif info['type'] == 'bullet':
-                marker = BULLETS[level % len(BULLETS)]
-            else:
-                marker = f"{info['index']}."
-            info['first_para'] = False
         if marker:
             run = p.add_run(marker + '\t')
-            self._apply_run_font(run, {'west': 'Times New Roman', 'east': '宋体'}, self.config['font_size'])
+            if marker_kind == 'bullet':
+                self._apply_run_font(run, BULLET_FONT, self.config['font_size'])
+                run.font.color.rgb = BULLET_COLOR
+            elif marker_kind == 'task':
+                self._apply_run_font(run, BULLET_FONT, self.config['font_size'])
+                run.font.color.rgb = BULLET_COLOR
+            else:
+                self._apply_run_font(
+                    run, self._body_font, self.config['font_size']
+                )
 
         self._process_inline(p, inline_token)
 
