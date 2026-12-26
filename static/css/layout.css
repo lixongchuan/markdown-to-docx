@@ -72,3 +72,50 @@ textarea#markdown-input {
 .copy-btn { background: none; border: 1px solid transparent; color: var(--c-text-subtle); cursor: pointer; padding: 4px 8px; border-radius: 4px; font-size: 12px; transition: all 0.2s; }
 .copy-btn:hover { background-color: var(--c-bg); border-color: var(--c-border); }
 .copy-btn.copied { color: #28a745; border-color: #28a745; }
+/* --- 编辑器状态栏（字数/阅读时长）--- */
+.action-group-left { display: flex; align-items: center; gap: 10px; }
+.editor-stats {
+    flex: 1;
+    text-align: center;
+    font-size: 12px;
+    color: var(--c-text-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 12px;
+    user-select: none;
+}
+#resizer { touch-action: none; }
+
+/* --- 移动端：上下堆叠 --- */
+@media (max-width: 768px) {
+    .main-container { flex-direction: column; }
+    .pane {
+        width: 100% !important;
+        height: 50%;
+        min-height: 0;
+        padding: 16px;
+    }
+    #resizer { display: none; }
+    .editor-stats { display: none; }
+
+    .header { padding: 6px 10px; gap: 6px; }
+    .logo { font-size: 15px; white-space: nowrap; }
+    .welcome-message { display: none; }
+    .controls { gap: 4px; }
+    .control-group, .theme-control-group { padding: 2px 4px; gap: 4px; }
+    .controls .control-group:first-child { display: none; } /* 隐藏字号滑块，保留公式/主题/关于 */
+    .controls .control-group-icon { display: none; }
+
+    .action-bar { padding: 6px 8px; gap: 4px; }
+    .action-group, .action-group-left { gap: 4px; }
+    .action-bar .btn { padding: 6px 8px; font-size: 12px; gap: 4px; }
+    .action-bar .btn > span:not(.btn-icon-wrapper) { display: none; }
+
+    .chat-window {
+        width: calc(100vw - 24px);
+        height: 60vh;
+        right: 12px;
+        bottom: 76px;
+    }
+}

@@ -1,4 +1,5 @@
 // static/js/ui.js
+import { initSettingsPersistence, saveSettings, resetSettings } from './settings.js';
 
 export function initUI() {
     setupTheme();
@@ -8,6 +9,7 @@ export function initUI() {
     setupWelcomeMessage();
     setupSidebar();
     setupTitlePrank();
+    setupEscapeKey();
     
     // 核心新增：统一管理所有彩蛋
     setupEasterEggs();
@@ -207,8 +209,17 @@ function setupModals() {
         settingsBtn.addEventListener('click', () => toggleSettings(true));
         if(closeSettingsBtn) closeSettingsBtn.addEventListener('click', () => toggleSettings(false));
         if(settingsOverlay) settingsOverlay.addEventListener('click', () => toggleSettings(false));
-        if(saveSettingsBtn) saveSettingsBtn.addEventListener('click', () => { showToast('配置已保存', 'success'); toggleSettings(false); });
-        if(resetSettingsBtn) resetSettingsBtn.addEventListener('click', () => { showToast('已恢复默认配置', 'info'); });
+        initSettingsPersistence();
+        if(saveSettingsBtn) saveSettingsBtn.addEventListener('click', () => {
+            saveSettings();
+            showToast('配置已保存', 'success');
+            toggleSettings(false);
+        });
+        if(resetSettingsBtn) resetSettingsBtn.addEventListener('click', () => {
+            resetSettings();
+            saveSettings();
+            showToast('已恢复默认配置', 'info');
+        });
     }
 
     // Tab 切换
@@ -329,26 +340,48 @@ function setupResizer() {
     const editorPane = document.getElementById('editor-pane');
     const previewPane = document.getElementById('preview-pane');
     if (!resizer || !editorPane || !previewPane) return;
-    resizer.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        resizer.classList.add('active');
-        document.addEventListener('mousemove', onMouseMove);
-        document.addEventListener('mouseup', onMouseUp);
-    });
-    function onMouseMove(e) {
+
+    let activePointerId = null;
+
+    const onPointerMove = (e) => {
+        if (activePointerId !== null && e.pointerId !== activePointerId) return;
         const container = editorPane.parentElement;
-        const newW = e.clientX - container.offsetLeft;
+        const newW = e.clientX - container.getBoundingClientRect().left;
         const totalW = container.offsetWidth;
         if (newW > 200 && (totalW - newW) > 200) {
             editorPane.style.width = `${newW}px`;
-            previewPane.style.width = `calc(100% - ${newW}px - 5px)`; 
+            previewPane.style.width = `calc(100% - ${newW}px - 5px)`;
         }
-    }
-    function onMouseUp() {
+    };
+    const onPointerUp = (e) => {
+        if (activePointerId !== null && e.pointerId !== activePointerId) return;
+        activePointerId = null;
         resizer.classList.remove('active');
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
-    }
+        document.removeEventListener('pointermove', onPointerMove);
+        document.removeEventListener('pointerup', onPointerUp);
+        document.removeEventListener('pointercancel', onPointerUp);
+    };
+
+    resizer.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        activePointerId = e.pointerId;
+        resizer.classList.add('active');
+        try {
+            resizer.setPointerCapture(e.pointerId);
+        } catch (err) {
+            // ignore
+        }
+        document.addEventListener('pointermove', onPointerMove);
+        document.addEventListener('pointerup', onPointerUp);
+        document.addEventListener('pointercancel', onPointerUp);
+    });
+
+    // 双击恢复 50/50
+    resizer.addEventListener('dblclick', () => {
+        editorPane.style.width = '50%';
+        previewPane.style.width = 'calc(50% - 5px)';
+    });
 }
 
 function setupWelcomeMessage() {
@@ -395,6 +428,23 @@ export function showToast(msg, type='success') {
         toast.classList.remove('show');
         toast.addEventListener('transitionend', () => toast.remove());
     }, 3600);
+}
+
+function setupEscapeKey() {
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const pairs = [
+            ['settings-modal', 'settings-overlay'],
+            ['login-modal', 'login-overlay'],
+            ['about-sidebar', 'about-sidebar-overlay'],
+        ];
+        pairs.forEach(([modalId, overlayId]) => {
+            const modal = document.getElementById(modalId);
+            const overlay = document.getElementById(overlayId);
+            if (modal && modal.classList.contains('visible')) modal.classList.remove('visible');
+            if (overlay && overlay.classList.contains('visible')) overlay.classList.remove('visible');
+        });
+    });
 }
 
 // 🤪 标签页标题恶作剧 (优化版：即时触发 + 隐藏图标)

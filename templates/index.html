@@ -85,7 +85,13 @@
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" y1="12" x2="3" y2="12"></line></svg>
                 <span>登录 / 注册</span>
             </button>
+            <button class="btn btn-secondary" id="import-btn" title="导入本地 Markdown 文件">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <span>导入</span>
+            </button>
+            <input type="file" id="md-file-input" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden>
         </div>
+        <div class="editor-stats" id="editor-stats"></div>
         <div class="action-group">
             <button class="btn" id="clear-btn">清空</button>
             
@@ -208,6 +214,13 @@
                         <div class="modern-input-group">
                             <label>段后 (磅)</label>
                             <input type="number" id="set-space-after" value="0" min="0" step="1" class="modern-input">
+                        </div>
+                        <div class="modern-input-group">
+                            <label>显示页码</label>
+                            <label class="switch">
+                                <input type="checkbox" id="set-page-number" checked>
+                                <span class="slider"></span>
+                            </label>
                         </div>
                     </div>
                 </div>
@@ -388,6 +401,8 @@
                     </a>
                 </div>
             </div>
+        </div>
+    </div>
 
     <!-- 使用 Module 引入 JS -->
     <script type="module" src="/static/js/app.js"></script>

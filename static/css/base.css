@@ -40,7 +40,9 @@ body {
     .header, .action-bar, #resizer, .editor-pane, 
     .login-modal, .login-overlay, #toast-container, 
     .theme-toggle, .welcome-message, .settings-modal, 
-    #settings-overlay, .poetry-container {
+    #settings-overlay, .poetry-container, .chat-window,
+    .chat-trigger-btn, .sidebar, .sidebar-overlay,
+    #preview-placeholder {
         display: none !important;
     }
 
