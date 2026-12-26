@@ -47,6 +47,15 @@ MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
 BULLETS = ('•', '◦', '▪')
 BULLET_COLOR = RGBColor(0x59, 0x59, 0x59)
 BULLET_FONT = {'west': 'Arial', 'east': 'Arial'}
+ORDERED_STYLES = (
+    'decimal', 'decimal_paren', 'paren_decimal',
+    'chinese_dun', 'chinese_paren', 'chinese_hierarchy', 'circled',
+)
+CIRCLED_NUMBERS = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+LIST_LEVEL_START_IN = 0.06
+LIST_LEVEL_STEP_IN = 0.28
+LIST_MARKER_GAP_IN = 0.06
+_CHINESE_DIGITS = '零一二三四五六七八九'
 CODE_BG = 'F2F2F2'
 CODE_HEADER_BG = 'E1E4E8'
 TABLE_HEADER_BG = 'E7E6E6'
@@ -107,8 +116,88 @@ def normalize_config(raw: dict | None) -> dict:
         cfg['indent_style'] = indent_style
     cfg['page_number'] = _to_bool(c.get('page_number'), cfg['page_number'])
     cfg['show_bullets'] = _to_bool(c.get('show_bullets'), cfg['show_bullets'])
+    ordered_style = str(c.get('ordered_style', cfg['ordered_style']))
+    if ordered_style in ORDERED_STYLES:
+        cfg['ordered_style'] = ordered_style
+    cfg['bold_list_as_heading'] = _to_bool(
+        c.get('bold_list_as_heading'), cfg['bold_list_as_heading']
+    )
     return cfg
 
+
+
+def _chinese_numeral(n: int) -> str:
+    """把 1-9999 转为常用中文数字（十/十一/二十/一百零一/一百一十）。"""
+    if n <= 0:
+        return str(n)
+    if n < 10:
+        return _CHINESE_DIGITS[n]
+    if n < 20:
+        return '十' + (_CHINESE_DIGITS[n - 10] if n > 10 else '')
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return _CHINESE_DIGITS[tens] + '十' + (_CHINESE_DIGITS[ones] if ones else '')
+    if n < 1000:
+        hundreds, rest = divmod(n, 100)
+        out = _CHINESE_DIGITS[hundreds] + '百'
+        if rest == 0:
+            return out
+        if rest < 10:
+            return out + '零' + _CHINESE_DIGITS[rest]
+        if rest < 20:
+            return out + '一十' + (_CHINESE_DIGITS[rest - 10] if rest > 10 else '')
+        tens, ones = divmod(rest, 10)
+        return out + _CHINESE_DIGITS[tens] + '十' + (_CHINESE_DIGITS[ones] if ones else '')
+    if n < 10000:
+        thousands, rest = divmod(n, 1000)
+        out = _CHINESE_DIGITS[thousands] + '千'
+        if rest == 0:
+            return out
+        if rest < 100:
+            return out + '零' + _chinese_numeral(rest)
+        return out + _chinese_numeral(rest)
+    return str(n)
+
+
+def format_ordered_marker(number: int, style: str = 'decimal', level: int = 0) -> str:
+    """按编号风格生成有序列表标记（不含制表符）。"""
+    if style == 'chinese_hierarchy':
+        cycle = ('chinese_dun', 'chinese_paren', 'decimal', 'paren_decimal', 'circled')
+        style = cycle[level % len(cycle)]
+    if style == 'decimal_paren':
+        return f'{number})'
+    if style == 'paren_decimal':
+        return f'（{number}）'
+    if style == 'chinese_dun':
+        return f'{_chinese_numeral(number)}、'
+    if style == 'chinese_paren':
+        return f'（{_chinese_numeral(number)}）'
+    if style == 'circled':
+        if 1 <= number <= len(CIRCLED_NUMBERS):
+            return CIRCLED_NUMBERS[number - 1]
+        return f'（{number}）'
+    return f'{number}.'
+
+
+def _marker_width_em(marker: str) -> float:
+    """估算标记渲染宽度（em），用于让制表位紧贴标记、避免文字间距过大。"""
+    width = 0.0
+    for ch in marker:
+        if ch in '•◦▪':
+            width += 0.4
+        elif ch in '（）、，。；：·':
+            width += 1.0
+        elif ch in '.):':
+            width += 0.3
+        elif ch in '(':
+            width += 0.3
+        elif ch.isdigit() or ch.isascii() and ch.isalpha():
+            width += 0.55
+        elif ord(ch) >= 0x2E80:
+            width += 1.0
+        else:
+            width += 0.5
+    return width
 
 # ---------------------------------------------------------------------------
 # 远程图片安全校验
@@ -278,6 +367,15 @@ class DocxGenerator:
         lpf.space_after = Pt(0)
         lpf.line_spacing_rule = WD_LINE_SPACING.MULTIPLE
         lpf.line_spacing = c['line_spacing']
+
+        # 整行加粗的列表项转成的小标题
+        list_heading = self._get_or_create_style('ListHeadingVisual')
+        list_heading.base_style = self.doc.styles['Normal']
+        lhpf = list_heading.paragraph_format
+        lhpf.first_line_indent = Pt(0)
+        lhpf.space_before = Pt(6)
+        lhpf.space_after = Pt(2)
+        lhpf.keep_with_next = True
 
         # 引用
         quote_style = self._get_or_create_style('QuoteText')
@@ -523,48 +621,88 @@ class DocxGenerator:
 
         marker = ''
         marker_kind = None
+        as_heading = False
         if is_first:
             if task_state is not None:
                 marker = '☑' if task_state else '☐'
                 marker_kind = 'task'
+            elif (
+                info['type'] == 'bullet'
+                and self.config['bold_list_as_heading']
+                and self._is_bold_only_inline(inline_token)
+            ):
+                # 整行加粗的无序列表项视为小标题：不显示圆点，突出层级
+                as_heading = True
+                info['first_para'] = False
             elif info['type'] == 'bullet':
                 if self.config['show_bullets']:
                     marker = BULLETS[level % len(BULLETS)]
                     marker_kind = 'bullet'
             else:
-                marker = f"{info['index']}."
+                marker = format_ordered_marker(info['index'], self.config['ordered_style'], level)
                 marker_kind = 'number'
             info['first_para'] = False
 
+        if as_heading:
+            left = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN
+            p = self.doc.add_paragraph(style='ListHeadingVisual')
+            p.paragraph_format.left_indent = Inches(left)
+            p.paragraph_format.first_line_indent = Inches(0)
+            self._strip_heading_markers(inline_token)
+            self._process_inline(p, inline_token)
+            return
+
+        # 根据标记实际宽度计算悬挂距离，让标记与文字紧贴但仍保持对齐
+        width_marker = marker
+        if not width_marker:
+            if info['type'] == 'ordered':
+                width_marker = format_ordered_marker(
+                    max(1, info['index']), self.config['ordered_style'], level
+                )
+            else:
+                width_marker = BULLETS[level % len(BULLETS)]
+        hanging = _marker_width_em(width_marker) * self.config['font_size'] / 72.0
+        hanging += LIST_MARKER_GAP_IN
+        level_start = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN
+        left_indent = level_start + hanging
+
         p = self.doc.add_paragraph(style='ListParagraphVisual')
-        left_indent = 0.30 + level * 0.28
+        p.paragraph_format.left_indent = Inches(left_indent)
         if is_first and marker:
-            # 悬挂缩进：标记在左，正文统一从 left_indent 对齐，换行也准确对齐
-            p.paragraph_format.left_indent = Inches(left_indent)
-            p.paragraph_format.first_line_indent = Inches(-0.20)
+            p.paragraph_format.first_line_indent = Inches(-hanging)
             p.paragraph_format.tab_stops.add_tab_stop(
                 Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES
             )
         else:
-            # 无标记项（续段或关闭圆点后的无序列表）保持层级缩进，不做悬挂
-            p.paragraph_format.left_indent = Inches(left_indent)
+            # 无标记项（续段或关闭圆点后的无序列表）保持文字对齐，不做悬挂
             p.paragraph_format.first_line_indent = Inches(0)
         p.paragraph_format.space_after = Pt(3)
 
         if marker:
             run = p.add_run(marker + '\t')
-            if marker_kind == 'bullet':
-                self._apply_run_font(run, BULLET_FONT, self.config['font_size'])
-                run.font.color.rgb = BULLET_COLOR
-            elif marker_kind == 'task':
+            if marker_kind in ('bullet', 'task'):
                 self._apply_run_font(run, BULLET_FONT, self.config['font_size'])
                 run.font.color.rgb = BULLET_COLOR
             else:
-                self._apply_run_font(
-                    run, self._body_font, self.config['font_size']
-                )
+                self._apply_run_font(run, self._body_font, self.config['font_size'])
 
         self._process_inline(p, inline_token)
+
+    @staticmethod
+    def _is_bold_only_inline(inline_token) -> bool:
+        """判断列表项是否整行加粗（- **小标题**），用于转成无圆点小标题。"""
+        children = [
+            c for c in (inline_token.children or [])
+            if not (c.type == 'text' and not c.content.strip())
+        ]
+        if len(children) != 3:
+            return False
+        if children[0].type != 'strong_open' or children[2].type != 'strong_close':
+            return False
+        if children[1].type not in ('text', 'code_inline'):
+            return False
+        text = children[1].content.strip()
+        return bool(text) and len(text) <= 100
 
     def _extract_task_state(self, inline_token) -> bool | None:
         for child in inline_token.children or []:

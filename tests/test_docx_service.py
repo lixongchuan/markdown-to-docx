@@ -8,7 +8,12 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt, RGBColor
 from docx.oxml.ns import qn
 
-from services.docx_service import DocxGenerator, normalize_config
+from services.docx_service import (
+    DocxGenerator,
+    _chinese_numeral,
+    format_ordered_marker,
+    normalize_config,
+)
 
 PNG_1X1 = base64.b64decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nH0AAAAASUVORK5CYII='
@@ -115,7 +120,7 @@ class DocxServiceTests(unittest.TestCase):
         self.assertFalse(any('[ ]' in t or '[x]' in t for t in texts))
         self.assertIn('多段续', '\n'.join(texts))
         cont = [p for p in paragraphs if p.text == '多段续'][0]
-        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.30, places=2)
+        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.06 + 0.4 * 12 / 72 + 0.06, places=3)
         self.assertEqual(cont.paragraph_format.first_line_indent, Pt(0))
 
     def test_heading_has_no_bullet_and_show_bullets_toggle(self):
@@ -149,7 +154,7 @@ class DocxServiceTests(unittest.TestCase):
         self.assertIn('1.\t编号项', texts)
         self.assertFalse(any(t.startswith(('•', '●', '◦', '▪')) for t in texts))
         bullet_para = [p for p in doc_off.paragraphs if p.text == '并列句子 A'][0]
-        self.assertAlmostEqual(bullet_para.paragraph_format.left_indent.inches, 0.30, places=2)
+        self.assertAlmostEqual(bullet_para.paragraph_format.left_indent.inches, 0.06 + 0.4 * 12 / 72 + 0.06, places=3)
         self.assertEqual(bullet_para.paragraph_format.first_line_indent, Pt(0))
         self.assertEqual(normalize_config({'show_bullets': '0'})['show_bullets'], False)
 
@@ -157,11 +162,66 @@ class DocxServiceTests(unittest.TestCase):
         doc = build_doc('# • 标题一 •\n\n## ● 标题二\n\n### - 标题三\n\n#### 正常标题')
         texts = [p.text for p in doc.paragraphs if p.text.strip()]
         self.assertEqual(texts, ['标题一', '标题二', '标题三', '正常标题'])
-        # 悬空间距缩小：0.30 - 0.20 = 0.10 起始，正文从 0.30 开始
+        # 悬空间距按标记宽度动态计算
         bullet_doc = build_doc('- 并列项')
         bp = [p for p in bullet_doc.paragraphs if '并列项' in p.text][0]
-        self.assertAlmostEqual(bp.paragraph_format.left_indent.inches, 0.30, places=2)
-        self.assertAlmostEqual(bp.paragraph_format.first_line_indent.inches, -0.20, places=2)
+        expected_hang = 0.4 * 12 / 72 + 0.06
+        self.assertAlmostEqual(bp.paragraph_format.left_indent.inches, 0.06 + expected_hang, places=3)
+        self.assertAlmostEqual(bp.paragraph_format.first_line_indent.inches, -expected_hang, places=3)
+
+    def test_ordered_number_styles(self):
+        md = '1. 第一项\n2. 第二项'
+        expected = {
+            'decimal': ('1.', '2.'),
+            'decimal_paren': ('1)', '2)'),
+            'paren_decimal': ('（1）', '（2）'),
+            'chinese_dun': ('一、', '二、'),
+            'chinese_paren': ('（一）', '（二）'),
+            'chinese_hierarchy': ('一、', '二、'),
+            'circled': ('①', '②'),
+        }
+        for style, prefixes in expected.items():
+            doc = build_doc(md, {'ordered_style': style})
+            texts = [p.text for p in doc.paragraphs if p.text.strip()]
+            self.assertEqual(texts, [f'{prefixes[0]}\t第一项', f'{prefixes[1]}\t第二项'], style)
+            para = [p for p in doc.paragraphs if '第一项' in p.text][0]
+            self.assertLess(para.paragraph_format.first_line_indent.inches, 0)
+            self.assertGreater(para.paragraph_format.left_indent.inches, 0.15)
+
+    def test_chinese_numerals_and_hierarchy(self):
+        self.assertEqual(_chinese_numeral(1), '一')
+        self.assertEqual(_chinese_numeral(10), '十')
+        self.assertEqual(_chinese_numeral(11), '十一')
+        self.assertEqual(_chinese_numeral(20), '二十')
+        self.assertEqual(_chinese_numeral(21), '二十一')
+        self.assertEqual(_chinese_numeral(101), '一百零一')
+        self.assertEqual(_chinese_numeral(110), '一百一十')
+        self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 0), '一、')
+        self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 1), '（一）')
+        self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 2), '1.')
+        self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 3), '（1）')
+        self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 4), '①')
+        self.assertEqual(format_ordered_marker(21, 'circled'), '（21）')
+        self.assertEqual(normalize_config({'ordered_style': 'circled'})['ordered_style'], 'circled')
+        self.assertEqual(normalize_config({'ordered_style': 'bad'})['ordered_style'], 'decimal')
+
+    def test_bold_bullet_item_becomes_unbulleted_subheading(self):
+        md = '- **一、项目背景**\n- 并列句子\n  - **（一）子项标题**\n'
+        doc = build_doc(md)
+        by_text = {p.text: p for p in doc.paragraphs if p.text.strip()}
+        heading = by_text['一、项目背景']
+        self.assertEqual(heading.style.name, 'ListHeadingVisual')
+        self.assertFalse(heading.text.startswith('•'))
+        self.assertAlmostEqual(heading.paragraph_format.left_indent.inches, 0.06, places=2)
+        self.assertIn('•\t并列句子', by_text)
+        self.assertIn('（一）子项标题', by_text)
+        self.assertFalse(by_text['（一）子项标题'].text.startswith(('•', '◦')))
+
+        doc_off = build_doc(md, {'bold_list_as_heading': '0'})
+        texts = [p.text for p in doc_off.paragraphs if p.text.strip()]
+        self.assertIn('•\t一、项目背景', texts)
+        self.assertIn('◦\t（一）子项标题', texts)
+        self.assertEqual(normalize_config({'bold_list_as_heading': '0'})['bold_list_as_heading'], False)
 
     def test_table_and_code_block(self):
         md = (

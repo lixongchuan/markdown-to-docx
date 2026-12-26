@@ -56,6 +56,8 @@ DEFAULT_EXPORT_CONFIG = {
     'font_size': 12,
     'page_number': True,
     'show_bullets': True,
+    'ordered_style': 'decimal',
+    'bold_list_as_heading': True,
 }
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,8 @@ export const DEFAULT_SETTINGS = {
     font_size: '12',
     page_number: '1',
     show_bullets: '1',
+    ordered_style: 'decimal',
+    bold_list_as_heading: '1',
 };
 
 function idFor(key) {
