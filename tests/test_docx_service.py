@@ -5,14 +5,15 @@ import unittest
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Pt, RGBColor
 from docx.oxml.ns import qn
+from docx.shared import Pt
 
 from services.docx_service import (
     DocxGenerator,
     _chinese_numeral,
     format_ordered_marker,
     normalize_config,
+    ordered_level_format,
 )
 
 PNG_1X1 = base64.b64decode(
@@ -27,6 +28,71 @@ def build_doc(md: str, config: dict | None = None) -> Document:
     return Document(stream)
 
 
+def get_numbering(doc, paragraph):
+    """解析段落的原生 Word 编号信息（numPr -> num -> abstractNum -> lvl）。"""
+    p_pr = paragraph._p.pPr
+    if p_pr is None or p_pr.numPr is None:
+        return None
+    num_pr = p_pr.numPr
+    ilvl_el = num_pr.find(qn('w:ilvl'))
+    num_id_el = num_pr.find(qn('w:numId'))
+    if ilvl_el is None or num_id_el is None:
+        return None
+    ilvl = int(ilvl_el.get(qn('w:val')))
+    num_id = int(num_id_el.get(qn('w:val')))
+    numbering = doc.part.numbering_part.element
+
+    num_el = None
+    for candidate in numbering.findall(qn('w:num')):
+        if int(candidate.get(qn('w:numId'))) == num_id:
+            num_el = candidate
+            break
+    if num_el is None:
+        return None
+    abs_id = int(num_el.find(qn('w:abstractNumId')).get(qn('w:val')))
+    abs_el = None
+    for candidate in numbering.findall(qn('w:abstractNum')):
+        if int(candidate.get(qn('w:abstractNumId'))) == abs_id:
+            abs_el = candidate
+            break
+    if abs_el is None:
+        return None
+    lvl = None
+    for candidate in abs_el.findall(qn('w:lvl')):
+        if int(candidate.get(qn('w:ilvl'))) == ilvl:
+            lvl = candidate
+            break
+    if lvl is None:
+        return None
+    num_fmt = lvl.find(qn('w:numFmt'))
+    lvl_text = lvl.find(qn('w:lvlText'))
+    suff = lvl.find(qn('w:suff'))
+    ind = lvl.find(qn('w:pPr')).find(qn('w:ind')) if lvl.find(qn('w:pPr')) is not None else None
+    override = num_el.find(qn('w:lvlOverride'))
+    start_override = None
+    if override is not None:
+        so = override.find(qn('w:startOverride'))
+        if so is not None:
+            start_override = int(so.get(qn('w:val')))
+    return {
+        'ilvl': ilvl,
+        'num_id': num_id,
+        'abs_id': abs_id,
+        'num_el': num_el,
+        'abs_el': abs_el,
+        'lvl': lvl,
+        'numFmt': num_fmt.get(qn('w:val')) if num_fmt is not None else None,
+        'lvlText': lvl_text.get(qn('w:val')) if lvl_text is not None else None,
+        'suff': suff.get(qn('w:val')) if suff is not None else None,
+        'ind': ind,
+        'start_override': start_override,
+    }
+
+
+def find_para(doc, text):
+    return [p for p in doc.paragraphs if p.text.strip() == text][0]
+
+
 class DocxServiceTests(unittest.TestCase):
     def test_headings_and_centered_keywords(self):
         md = '# 一级标题\n\n## 二级\n\n### 三级\n\n#### 四级\n\n##### 五级\n\n###### 六级\n\n参考文献\n'
@@ -36,9 +102,10 @@ class DocxServiceTests(unittest.TestCase):
         self.assertEqual(styles, [f'Heading {i}' for i in range(1, 7)])
         self.assertEqual(doc.styles['Heading 1'].paragraph_format.alignment, WD_ALIGN_PARAGRAPH.CENTER)
         self.assertTrue(doc.styles['Heading 4'].font.bold)
-        # 参考文献段落居中
         ref = [p for p in paragraphs if p.text.strip() == '参考文献'][0]
         self.assertEqual(ref.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        for p in paragraphs[:6]:
+            self.assertIsNone(get_numbering(doc, p))
 
     def test_inline_styles_links_and_breaks(self):
         md = (
@@ -60,7 +127,7 @@ class DocxServiceTests(unittest.TestCase):
         self.assertIn(' 第一行软换行 第二行硬换行', p.text)
         self.assertIn('<w:br/>', p._p.xml)
         self.assertIn('w:hyperlink', p._p.xml)
-        self.assertIn('javascript:alert(1)', p.text)  # 危险链接退化为纯文本
+        self.assertIn('javascript:alert(1)', p.text)
 
         hyperlink_targets = [
             rel.target_ref for rel in doc.part.rels.values()
@@ -110,85 +177,228 @@ class DocxServiceTests(unittest.TestCase):
         hr = [p for p in paragraphs if p.text == '' and 'w:bottom' in p._p.xml]
         self.assertTrue(hr)
 
-        texts = [p.text for p in paragraphs if p.text.strip()]
-        self.assertTrue(any(t.startswith('•\t项1') for t in texts))
-        self.assertTrue(any(t.startswith('◦\t子项A') for t in texts))
-        self.assertTrue(any(t.startswith('3.\t有序3') for t in texts))
-        self.assertTrue(any(t.startswith('4.\t有序4') for t in texts))
-        self.assertTrue(any(t.startswith('☐\t待办') for t in texts))
-        self.assertTrue(any(t.startswith('☑\t完成') for t in texts))
-        self.assertFalse(any('[ ]' in t or '[x]' in t for t in texts))
-        self.assertIn('多段续', '\n'.join(texts))
-        cont = [p for p in paragraphs if p.text == '多段续'][0]
-        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.06 + 0.4 * 12 / 72 + 0.06, places=3)
+        bullet = find_para(doc, '项1')
+        binfo = get_numbering(doc, bullet)
+        self.assertIsNotNone(binfo)
+        self.assertEqual(binfo['numFmt'], 'bullet')
+        self.assertEqual(binfo['lvlText'], '•')
+        self.assertEqual(binfo['suff'], 'space')
+        self.assertEqual(binfo['ilvl'], 0)
+        self.assertIsNotNone(binfo['ind'])
+
+        nested = find_para(doc, '子项A')
+        ninfo = get_numbering(doc, nested)
+        self.assertEqual(ninfo['numFmt'], 'bullet')
+        self.assertEqual(ninfo['lvlText'], '◦')
+        self.assertEqual(ninfo['ilvl'], 1)
+
+        ordered3 = find_para(doc, '有序3')
+        oinfo = get_numbering(doc, ordered3)
+        self.assertIsNotNone(oinfo)
+        self.assertEqual(oinfo['numFmt'], 'decimal')
+        self.assertEqual(oinfo['lvlText'], '%1.')
+        self.assertEqual(oinfo['suff'], 'space')
+        self.assertEqual(oinfo['start_override'], 3)
+        ordered4 = find_para(doc, '有序4')
+        self.assertEqual(get_numbering(doc, ordered4)['num_id'], oinfo['num_id'])
+
+        self.assertTrue(any(p.text.startswith('☐\t待办') for p in paragraphs))
+        self.assertTrue(any(p.text.startswith('☑\t完成') for p in paragraphs))
+        self.assertFalse(any('[ ]' in p.text or '[x]' in p.text for p in paragraphs))
+
+        first = find_para(doc, '多段首')
+        cont = find_para(doc, '多段续')
+        self.assertIsNotNone(get_numbering(doc, first))
+        self.assertIsNone(get_numbering(doc, cont))
+        self.assertAlmostEqual(
+            cont.paragraph_format.left_indent.inches,
+            first.paragraph_format.left_indent.inches,
+            places=3,
+        )
         self.assertEqual(cont.paragraph_format.first_line_indent, Pt(0))
 
-    def test_heading_has_no_bullet_and_show_bullets_toggle(self):
+    def test_heading_has_no_numbering_and_auto_list_markers(self):
         md = (
             '# 一级标题\n\n'
-            '## 二级标题\n\n'
             '- 并列句子 A\n'
             '- 并列句子 B\n'
             '  - 子项 C\n\n'
             '1. 编号项\n'
         )
-        # 默认：标题无符号，列表使用更轻的圆点
         doc = build_doc(md)
-        heading = [p for p in doc.paragraphs if p.text == '一级标题'][0]
-        self.assertFalse(heading.text.startswith(('•', '●', '◦', '▪')))
+        heading = find_para(doc, '一级标题')
+        self.assertIsNone(get_numbering(doc, heading))
         self.assertNotIn('numPr', heading._p.xml)
-        list_items = [p for p in doc.paragraphs if '并列句子' in p.text]
-        self.assertEqual(list_items[0].text, '•\t并列句子 A')
-        marker_run = list_items[0].runs[0]
-        self.assertEqual(marker_run.font.color.rgb, RGBColor(0x59, 0x59, 0x59))
-        self.assertEqual(marker_run.font.name, 'Arial')
-        nested = [p for p in doc.paragraphs if '子项 C' in p.text][0]
-        self.assertEqual(nested.text, '◦\t子项 C')
 
-        # 关闭圆点：无序列表项不再输出符号，仍保留层级缩进；有序编号保留
-        doc_off = build_doc(md, {'show_bullets': '0'})
-        texts = [p.text for p in doc_off.paragraphs if p.text.strip()]
-        self.assertIn('并列句子 A', texts)
-        self.assertIn('并列句子 B', texts)
-        self.assertIn('子项 C', texts)
-        self.assertIn('1.\t编号项', texts)
-        self.assertFalse(any(t.startswith(('•', '●', '◦', '▪')) for t in texts))
-        bullet_para = [p for p in doc_off.paragraphs if p.text == '并列句子 A'][0]
-        self.assertAlmostEqual(bullet_para.paragraph_format.left_indent.inches, 0.06 + 0.4 * 12 / 72 + 0.06, places=3)
-        self.assertEqual(bullet_para.paragraph_format.first_line_indent, Pt(0))
-        self.assertEqual(normalize_config({'show_bullets': '0'})['show_bullets'], False)
+        bullet = find_para(doc, '并列句子 A')
+        binfo = get_numbering(doc, bullet)
+        self.assertEqual(bullet.text, '并列句子 A')
+        self.assertEqual(binfo['numFmt'], 'bullet')
+        self.assertEqual(binfo['lvlText'], '•')
+        self.assertEqual(binfo['suff'], 'space')
+        self.assertIsNotNone(binfo['lvl'].find(qn('w:rPr')))
+        self.assertEqual(
+            binfo['lvl'].find(qn('w:rPr')).find(qn('w:color')).get(qn('w:val')),
+            '595959',
+        )
+        nested = find_para(doc, '子项 C')
+        self.assertEqual(get_numbering(doc, nested)['lvlText'], '◦')
+        ordered = find_para(doc, '编号项')
+        oinfo = get_numbering(doc, ordered)
+        self.assertEqual(oinfo['numFmt'], 'decimal')
+        self.assertEqual(oinfo['lvlText'], '%1.')
+
+        # 旧 show_bullets=0 迁移为全局不显示标记
+        self.assertEqual(normalize_config({'show_bullets': '0'})['list_marker'], 'none')
+        doc_off = build_doc(md, {'list_marker': 'none'})
+        for text in ('并列句子 A', '并列句子 B', '子项 C', '编号项'):
+            p = find_para(doc_off, text)
+            self.assertIsNone(get_numbering(doc_off, p))
+            self.assertEqual(p.text, text)
+
+    def test_list_marker_global_override(self):
+        # 选无序圆点：有序源也变成圆点
+        doc_bullet = build_doc('1. 有序项\n2. 有序项2', {'list_marker': 'hollow'})
+        info = get_numbering(doc_bullet, find_para(doc_bullet, '有序项'))
+        self.assertEqual(info['numFmt'], 'bullet')
+        self.assertEqual(info['lvlText'], '◦')
+
+        # 选有序编号：无序源也变成编号
+        doc_ordered = build_doc('- 无序项\n- 无序项2', {'list_marker': 'circled'})
+        info2 = get_numbering(doc_ordered, find_para(doc_ordered, '无序项'))
+        self.assertEqual(info2['numFmt'], 'decimalEnclosedCircle')
+        self.assertEqual(info2['lvlText'], '%1')
+
+        # 选不显示：所有列表都不带标记
+        doc_none = build_doc('1. 有序项\n\n- 无序项', {'list_marker': 'none'})
+        self.assertIsNone(get_numbering(doc_none, find_para(doc_none, '有序项')))
+        self.assertIsNone(get_numbering(doc_none, find_para(doc_none, '无序项')))
 
     def test_heading_strips_leading_and_trailing_bullet_characters(self):
         doc = build_doc('# • 标题一 •\n\n## ● 标题二\n\n### - 标题三\n\n#### 正常标题')
         texts = [p.text for p in doc.paragraphs if p.text.strip()]
         self.assertEqual(texts, ['标题一', '标题二', '标题三', '正常标题'])
-        # 悬空间距按标记宽度动态计算
         bullet_doc = build_doc('- 并列项')
-        bp = [p for p in bullet_doc.paragraphs if '并列项' in p.text][0]
-        expected_hang = 0.4 * 12 / 72 + 0.06
-        self.assertAlmostEqual(bp.paragraph_format.left_indent.inches, 0.06 + expected_hang, places=3)
-        self.assertAlmostEqual(bp.paragraph_format.first_line_indent.inches, -expected_hang, places=3)
+        bp = find_para(bullet_doc, '并列项')
+        expected_hang = 0.4 * 12 / 72 + 0.05
+        self.assertAlmostEqual(
+            bp.paragraph_format.left_indent.inches,
+            0.06 + expected_hang,
+            places=3,
+        )
+        self.assertAlmostEqual(
+            bp.paragraph_format.first_line_indent.inches,
+            -expected_hang,
+            places=3,
+        )
 
-    def test_ordered_number_styles(self):
+    def test_ordered_number_styles_native_definitions(self):
         md = '1. 第一项\n2. 第二项'
         expected = {
-            'decimal': ('1.', '2.'),
-            'decimal_paren': ('1)', '2)'),
-            'paren_decimal': ('（1）', '（2）'),
-            'chinese_dun': ('一、', '二、'),
-            'chinese_paren': ('（一）', '（二）'),
-            'chinese_hierarchy': ('一、', '二、'),
-            'circled': ('①', '②'),
+            'decimal': ('decimal', '%1.'),
+            'decimal_paren': ('decimal', '%1)'),
+            'paren_decimal': ('decimal', '（%1）'),
+            'chinese_dun': ('chineseCounting', '%1、'),
+            'chinese_paren': ('chineseCounting', '（%1）'),
+            'circled': ('decimalEnclosedCircle', '%1'),
         }
-        for style, prefixes in expected.items():
-            doc = build_doc(md, {'ordered_style': style})
-            texts = [p.text for p in doc.paragraphs if p.text.strip()]
-            self.assertEqual(texts, [f'{prefixes[0]}\t第一项', f'{prefixes[1]}\t第二项'], style)
-            para = [p for p in doc.paragraphs if '第一项' in p.text][0]
+        for style, (num_fmt, lvl_text) in expected.items():
+            doc = build_doc(md, {'list_marker': style})
+            para = find_para(doc, '第一项')
+            info = get_numbering(doc, para)
+            self.assertIsNotNone(info, style)
+            self.assertEqual(info['numFmt'], num_fmt, style)
+            self.assertEqual(info['lvlText'], lvl_text, style)
+            self.assertEqual(info['suff'], 'space', style)
             self.assertLess(para.paragraph_format.first_line_indent.inches, 0)
-            self.assertGreater(para.paragraph_format.left_indent.inches, 0.15)
 
-    def test_chinese_numerals_and_hierarchy(self):
+    def test_chinese_hierarchy_levels(self):
+        md = (
+            '1. 一级\n'
+            '   1. 二级\n'
+            '      1. 三级\n'
+            '         1. 四级\n'
+            '            1. 五级\n'
+        )
+        doc = build_doc(md, {'list_marker': 'chinese_hierarchy'})
+        expected = [
+            ('一级', 0, 'chineseCounting', '%1、'),
+            ('二级', 1, 'chineseCounting', '（%2）'),
+            ('三级', 2, 'decimal', '%3.'),
+            ('四级', 3, 'decimal', '（%4）'),
+            ('五级', 4, 'decimalEnclosedCircle', '%5'),
+        ]
+        for text, ilvl, num_fmt, lvl_text in expected:
+            info = get_numbering(doc, find_para(doc, text))
+            self.assertIsNotNone(info, text)
+            self.assertEqual(info['ilvl'], ilvl, text)
+            self.assertEqual(info['numFmt'], num_fmt, text)
+            self.assertEqual(info['lvlText'], lvl_text, text)
+            self.assertEqual(info['suff'], 'space', text)
+
+        self.assertEqual(ordered_level_format('chinese_hierarchy', 0), ('chineseCounting', '%1、'))
+        self.assertEqual(ordered_level_format('chinese_hierarchy', 4), ('decimalEnclosedCircle', '%5'))
+
+    def test_heading_scope_and_nested_numbering(self):
+        md = (
+            '# 第一章\n\n'
+            '1. 甲\n'
+            '2. 乙\n\n'
+            '中间段落\n\n'
+            '1. 丙\n\n'
+            '## 第一节\n\n'
+            '1. 丁\n'
+            '2. 戊\n'
+            '   1. 子一\n'
+            '   2. 子二\n'
+            '3. 己\n\n'
+            '# 第二章\n\n'
+            '1. 庚\n'
+        )
+        doc = build_doc(md)
+        a = get_numbering(doc, find_para(doc, '甲'))
+        b = get_numbering(doc, find_para(doc, '乙'))
+        c = get_numbering(doc, find_para(doc, '丙'))
+        d = get_numbering(doc, find_para(doc, '丁'))
+        e = get_numbering(doc, find_para(doc, '戊'))
+        child = get_numbering(doc, find_para(doc, '子一'))
+        f = get_numbering(doc, find_para(doc, '己'))
+        g = get_numbering(doc, find_para(doc, '庚'))
+
+        # 同一标题下多个有序列表块共享 numId（连续编号）
+        self.assertEqual(a['num_id'], b['num_id'])
+        self.assertEqual(a['num_id'], c['num_id'])
+        self.assertEqual(d['num_id'], f['num_id'])
+        # 新标题开启新分组
+        self.assertNotEqual(a['num_id'], d['num_id'])
+        self.assertEqual(d['num_id'], e['num_id'])
+        self.assertNotEqual(a['num_id'], g['num_id'])
+        # 嵌套列表复用同一 numId，ilvl 递增，由 Word/WPS 负责标准重置
+        self.assertEqual(child['num_id'], d['num_id'])
+        self.assertEqual(child['ilvl'], 1)
+        self.assertEqual(child['lvlText'], '%2.')
+        self.assertIsNone(child['start_override'])
+
+    def test_nested_ordered_under_unordered_parent_restarts(self):
+        md = (
+            '- 父项一\n'
+            '  1. 子项 A\n'
+            '  2. 子项 B\n'
+            '- 父项二\n'
+            '  1. 子项 C\n'
+        )
+        doc = build_doc(md)
+        a = get_numbering(doc, find_para(doc, '子项 A'))
+        b = get_numbering(doc, find_para(doc, '子项 B'))
+        c = get_numbering(doc, find_para(doc, '子项 C'))
+        self.assertEqual(a['numFmt'], 'decimal')
+        self.assertEqual(a['ilvl'], 1)
+        self.assertEqual(a['lvlText'], '%2.')
+        self.assertEqual(a['num_id'], b['num_id'])
+        # 不同无序父项下的有序子列表使用不同编号实例，WPS/Word 会各自从 1 开始
+        self.assertNotEqual(a['num_id'], c['num_id'])
+
+    def test_chinese_numerals_and_legacy_config_migration(self):
         self.assertEqual(_chinese_numeral(1), '一')
         self.assertEqual(_chinese_numeral(10), '十')
         self.assertEqual(_chinese_numeral(11), '十一')
@@ -202,26 +412,28 @@ class DocxServiceTests(unittest.TestCase):
         self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 3), '（1）')
         self.assertEqual(format_ordered_marker(1, 'chinese_hierarchy', 4), '①')
         self.assertEqual(format_ordered_marker(21, 'circled'), '（21）')
-        self.assertEqual(normalize_config({'ordered_style': 'circled'})['ordered_style'], 'circled')
-        self.assertEqual(normalize_config({'ordered_style': 'bad'})['ordered_style'], 'decimal')
 
-    def test_bold_bullet_item_becomes_unbulleted_subheading(self):
-        md = '- **一、项目背景**\n- 并列句子\n  - **（一）子项标题**\n'
+        self.assertEqual(normalize_config({'list_marker': 'circled'})['list_marker'], 'circled')
+        self.assertEqual(normalize_config({'list_marker': 'bad'})['list_marker'], 'auto')
+        self.assertEqual(normalize_config({'ordered_style': 'circled'})['list_marker'], 'circled')
+        self.assertEqual(normalize_config({'ordered_style': 'decimal'})['list_marker'], 'auto')
+        self.assertEqual(normalize_config({'show_bullets': '1', 'ordered_style': 'decimal'})['list_marker'], 'auto')
+        self.assertEqual(normalize_config({'show_bullets': '0'})['list_marker'], 'none')
+        self.assertEqual(normalize_config({'bold_list_as_heading': '1', 'list_marker': 'auto'})['list_marker'], 'auto')
+        self.assertNotIn('bold_list_as_heading', normalize_config({}))
+        self.assertNotIn('show_bullets', normalize_config({}))
+        self.assertNotIn('ordered_style', normalize_config({}))
+
+    def test_bold_bullet_removed_feature(self):
+        md = '- **一、项目背景**\n- 并列句子\n'
         doc = build_doc(md)
-        by_text = {p.text: p for p in doc.paragraphs if p.text.strip()}
-        heading = by_text['一、项目背景']
-        self.assertEqual(heading.style.name, 'ListHeadingVisual')
-        self.assertFalse(heading.text.startswith('•'))
-        self.assertAlmostEqual(heading.paragraph_format.left_indent.inches, 0.06, places=2)
-        self.assertIn('•\t并列句子', by_text)
-        self.assertIn('（一）子项标题', by_text)
-        self.assertFalse(by_text['（一）子项标题'].text.startswith(('•', '◦')))
-
-        doc_off = build_doc(md, {'bold_list_as_heading': '0'})
-        texts = [p.text for p in doc_off.paragraphs if p.text.strip()]
-        self.assertIn('•\t一、项目背景', texts)
-        self.assertIn('◦\t（一）子项标题', texts)
-        self.assertEqual(normalize_config({'bold_list_as_heading': '0'})['bold_list_as_heading'], False)
+        heading_like = find_para(doc, '一、项目背景')
+        self.assertEqual(heading_like.style.name, 'ListParagraphVisual')
+        info = get_numbering(doc, heading_like)
+        self.assertIsNotNone(info)
+        self.assertEqual(info['numFmt'], 'bullet')
+        self.assertEqual(info['lvlText'], '•')
+        self.assertNotIn('ListHeadingVisual', doc.styles)
 
     def test_table_and_code_block(self):
         md = (
@@ -285,6 +497,7 @@ class DocxServiceTests(unittest.TestCase):
             'body_font': 'nope',
             'orientation': 'LANDSCAPE',
             'page_number': '0',
+            'list_marker': 'circled',
         })
         self.assertEqual(cfg['font_size'], 12)
         self.assertEqual(cfg['page_margin_top'], 0.2)
@@ -293,6 +506,7 @@ class DocxServiceTests(unittest.TestCase):
         self.assertEqual(cfg['body_font'], 'song')
         self.assertEqual(cfg['orientation'], 'LANDSCAPE')
         self.assertFalse(cfg['page_number'])
+        self.assertEqual(cfg['list_marker'], 'circled')
 
         doc = build_doc('# 标题\n\n正文', cfg)
         section = doc.sections[0]

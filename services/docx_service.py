@@ -45,16 +45,19 @@ logger = logging.getLogger(__name__)
 EMU_PER_INCH = 914400
 MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
 BULLETS = ('•', '◦', '▪')
+BULLET_CHARS = {'dot': '•', 'hollow': '◦', 'square': '▪'}
 BULLET_COLOR = RGBColor(0x59, 0x59, 0x59)
 BULLET_FONT = {'west': 'Arial', 'east': 'Arial'}
 ORDERED_STYLES = (
     'decimal', 'decimal_paren', 'paren_decimal',
     'chinese_dun', 'chinese_paren', 'chinese_hierarchy', 'circled',
 )
+UNORDERED_STYLES = ('dot', 'hollow', 'square', 'none')
+LIST_MARKERS = ('auto',) + ORDERED_STYLES + UNORDERED_STYLES
 CIRCLED_NUMBERS = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 LIST_LEVEL_START_IN = 0.06
 LIST_LEVEL_STEP_IN = 0.28
-LIST_MARKER_GAP_IN = 0.06
+LIST_MARKER_GAP_IN = 0.05  # 原生编号后缀为空格时的视觉间距估算
 _CHINESE_DIGITS = '零一二三四五六七八九'
 CODE_BG = 'F2F2F2'
 CODE_HEADER_BG = 'E1E4E8'
@@ -115,13 +118,22 @@ def normalize_config(raw: dict | None) -> dict:
     if indent_style in ('first_line_2', 'none'):
         cfg['indent_style'] = indent_style
     cfg['page_number'] = _to_bool(c.get('page_number'), cfg['page_number'])
-    cfg['show_bullets'] = _to_bool(c.get('show_bullets'), cfg['show_bullets'])
-    ordered_style = str(c.get('ordered_style', cfg['ordered_style']))
-    if ordered_style in ORDERED_STYLES:
-        cfg['ordered_style'] = ordered_style
-    cfg['bold_list_as_heading'] = _to_bool(
-        c.get('bold_list_as_heading'), cfg['bold_list_as_heading']
-    )
+    marker = str(c.get('list_marker', '')).strip()
+    if marker not in LIST_MARKERS or marker == '':
+        # 旧表单/旧 localStorage 兼容迁移
+        if 'show_bullets' in c or 'ordered_style' in c:
+            show_value = str(c.get('show_bullets', '1')).strip().lower()
+            bullets_hidden = show_value in ('0', 'false', 'no', 'off', '')
+            old_ordered = str(c.get('ordered_style', 'decimal')).strip()
+            if bullets_hidden:
+                marker = 'none'
+            elif old_ordered in ORDERED_STYLES and old_ordered != 'decimal':
+                marker = old_ordered
+            else:
+                marker = 'auto'
+        else:
+            marker = 'auto'
+    cfg['list_marker'] = marker
     return cfg
 
 
@@ -177,6 +189,26 @@ def format_ordered_marker(number: int, style: str = 'decimal', level: int = 0) -
             return CIRCLED_NUMBERS[number - 1]
         return f'（{number}）'
     return f'{number}.'
+
+
+def ordered_level_format(style: str, level: int) -> tuple[str, str]:
+    """返回 Word 原生编号的 (numFmt, lvlText)。"""
+    resolved = style
+    if style == 'chinese_hierarchy':
+        cycle = ('chinese_dun', 'chinese_paren', 'decimal', 'paren_decimal', 'circled')
+        resolved = cycle[level % len(cycle)]
+    placeholder = f'%{level + 1}'
+    if resolved == 'decimal_paren':
+        return 'decimal', f'{placeholder})'
+    if resolved == 'paren_decimal':
+        return 'decimal', f'（{placeholder}）'
+    if resolved == 'chinese_dun':
+        return 'chineseCounting', f'{placeholder}、'
+    if resolved == 'chinese_paren':
+        return 'chineseCounting', f'（{placeholder}）'
+    if resolved == 'circled':
+        return 'decimalEnclosedCircle', placeholder
+    return 'decimal', f'{placeholder}.'
 
 
 def _marker_width_em(marker: str) -> float:
@@ -259,6 +291,27 @@ class DocxGenerator:
         self._body_font = self._font('body_font')
         self._heading_font = self._font('heading_font')
         self._code_font = self._font('code_font')
+
+        # Word 原生列表编号（numbering.xml）状态
+        self._numbering = self.doc.part.numbering_part.element
+        abs_ids = [
+            int(el.get(qn('w:abstractNumId')))
+            for el in self._numbering.findall(qn('w:abstractNum'))
+            if el.get(qn('w:abstractNumId')) is not None
+        ]
+        num_ids = [
+            int(el.get(qn('w:numId')))
+            for el in self._numbering.findall(qn('w:num'))
+            if el.get(qn('w:numId')) is not None
+        ]
+        self._next_abstract_num_id = max(abs_ids, default=0) + 1
+        self._next_num_id = max(num_ids, default=0) + 1
+        self._ordered_abstract_cache: dict[str, int] = {}
+        self._bullet_abstract_cache: dict[str, int] = {}
+        self._bullet_num_cache: dict[str, int] = {}
+        self._heading_num_id: int | None = None
+        self._heading_num_style: str | None = None
+        self._heading_num_used = False
 
     def _font(self, key: str) -> dict:
         return FONTS_MAP.get(self.config.get(key, ''), FONTS_MAP['song'])
@@ -368,15 +421,6 @@ class DocxGenerator:
         lpf.line_spacing_rule = WD_LINE_SPACING.MULTIPLE
         lpf.line_spacing = c['line_spacing']
 
-        # 整行加粗的列表项转成的小标题
-        list_heading = self._get_or_create_style('ListHeadingVisual')
-        list_heading.base_style = self.doc.styles['Normal']
-        lhpf = list_heading.paragraph_format
-        lhpf.first_line_indent = Pt(0)
-        lhpf.space_before = Pt(6)
-        lhpf.space_after = Pt(2)
-        lhpf.keep_with_next = True
-
         # 引用
         quote_style = self._get_or_create_style('QuoteText')
         quote_style.base_style = self.doc.styles['Normal']
@@ -457,15 +501,19 @@ class DocxGenerator:
             t = token.type
 
             if t == 'bullet_list_open':
-                self.list_stack.append({'type': 'bullet', 'index': 0, 'first_para': False})
+                info = self._begin_list('bullet', len(self.list_stack), start=1)
+                self.list_stack.append({
+                    'type': 'bullet', 'index': 0, 'first_para': False, **info,
+                })
                 i += 1
             elif t == 'ordered_list_open':
                 try:
                     start = int((token.attrs or {}).get('start', 1))
                 except (TypeError, ValueError):
                     start = 1
+                info = self._begin_list('ordered', len(self.list_stack), start=start)
                 self.list_stack.append({
-                    'type': 'ordered', 'index': start - 1, 'first_para': False,
+                    'type': 'ordered', 'index': start - 1, 'first_para': False, **info,
                 })
                 i += 1
             elif t in ('bullet_list_close', 'ordered_list_close'):
@@ -486,6 +534,7 @@ class DocxGenerator:
                 self.quote_depth = max(0, self.quote_depth - 1)
                 i += 1
             elif t == 'heading_open':
+                self._start_heading_scope()
                 try:
                     level = int(token.tag[1:])
                 except (ValueError, IndexError):
@@ -612,97 +661,280 @@ class DocxGenerator:
         p.paragraph_format.space_after = Pt(12)
         p.paragraph_format.first_line_indent = Pt(0)
 
+    # ------------------------------------------------------------------
+    # 原生列表编号（numbering.xml）与列表项
+    # ------------------------------------------------------------------
+    def _start_heading_scope(self):
+        """每个新标题开启新的序号分组：后续有序列表重新从 1 开始。"""
+        self._heading_num_id = None
+        self._heading_num_style = None
+        self._heading_num_used = False
+
+    def _effective_list_style(self, source_type: str) -> tuple[str, str]:
+        marker = self.config['list_marker']
+        if marker == 'auto':
+            if source_type == 'ordered':
+                return 'ordered', 'decimal'
+            return 'bullet', 'auto_bullets'
+        if marker in ORDERED_STYLES:
+            return 'ordered', marker
+        if marker in UNORDERED_STYLES:
+            return 'bullet', marker
+        return ('ordered', 'decimal') if source_type == 'ordered' else ('bullet', 'auto_bullets')
+
+    def _begin_list(self, source_type: str, level: int, start: int) -> dict:
+        mode, style = self._effective_list_style(source_type)
+        if mode == 'ordered':
+            num_id = self._ordered_list_num_id(style, level, start)
+        elif style == 'none':
+            num_id = None
+        else:
+            num_id = self._bullet_num_id(style)
+        return {
+            'effective_mode': mode,
+            'effective_style': style,
+            'num_id': num_id,
+            'level': level,
+        }
+
+    def _ordered_list_num_id(self, style: str, level: int, start: int) -> int:
+        parent = self.list_stack[-1] if self.list_stack else None
+        if parent is not None and parent.get('effective_mode') == 'ordered':
+            if start != 1:
+                return self._create_num(
+                    self._get_ordered_abstract_id(style), start=start, ilvl=level
+                )
+            return parent['num_id']
+        if level == 0:
+            if self._heading_num_id is None or self._heading_num_style != style:
+                self._heading_num_id = self._create_num(
+                    self._get_ordered_abstract_id(style), start=start, ilvl=0
+                )
+                self._heading_num_style = style
+                self._heading_num_used = False
+            elif start != 1 and self._heading_num_used:
+                # 同一标题作用域内显式重新指定起始值时，切换到新的编号实例
+                self._heading_num_id = self._create_num(
+                    self._get_ordered_abstract_id(style), start=start, ilvl=0
+                )
+                self._heading_num_style = style
+                self._heading_num_used = False
+            return self._heading_num_id
+        # 无序父项下的有序子列表：每个列表块单独编号，从而按父项自然重置
+        return self._create_num(
+            self._get_ordered_abstract_id(style), start=start, ilvl=level
+        )
+
+    def _get_ordered_abstract_id(self, style: str) -> int:
+        if style in self._ordered_abstract_cache:
+            return self._ordered_abstract_cache[style]
+        fs = self.config['font_size']
+        specs = []
+        for level in range(9):
+            num_fmt, lvl_text = ordered_level_format(style, level)
+            sample = format_ordered_marker(1, style, level)
+            hanging = _marker_width_em(sample) * fs / 72.0 + LIST_MARKER_GAP_IN
+            left = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN + hanging
+            specs.append({
+                'numFmt': num_fmt,
+                'lvlText': lvl_text,
+                'left': left,
+                'hanging': hanging,
+            })
+        abs_id = self._create_abstract_num(specs, bullet=False)
+        self._ordered_abstract_cache[style] = abs_id
+        return abs_id
+
+    def _bullet_num_id(self, style: str) -> int:
+        if style in self._bullet_num_cache:
+            return self._bullet_num_cache[style]
+        if style == 'auto_bullets':
+            chars = [BULLETS[level % len(BULLETS)] for level in range(9)]
+        else:
+            chars = [BULLET_CHARS.get(style, BULLETS[0])] * 9
+        fs = self.config['font_size']
+        specs = []
+        for level, char in enumerate(chars):
+            hanging = _marker_width_em(char) * fs / 72.0 + LIST_MARKER_GAP_IN
+            left = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN + hanging
+            specs.append({
+                'numFmt': 'bullet',
+                'lvlText': char,
+                'left': left,
+                'hanging': hanging,
+            })
+        abs_id = self._create_abstract_num(specs, bullet=True)
+        self._bullet_abstract_cache[style] = abs_id
+        num_id = self._create_num(abs_id)
+        self._bullet_num_cache[style] = num_id
+        return num_id
+
+    def _create_abstract_num(self, level_specs: list[dict], bullet: bool) -> int:
+        abs_id = self._next_abstract_num_id
+        self._next_abstract_num_id += 1
+        abs_el = OxmlElement('w:abstractNum')
+        abs_el.set(qn('w:abstractNumId'), str(abs_id))
+        nsid = OxmlElement('w:nsid')
+        nsid.set(qn('w:val'), f'{0x10000000 + abs_id:08X}')
+        abs_el.append(nsid)
+        multi = OxmlElement('w:multiLevelType')
+        multi.set(qn('w:val'), 'multilevel')
+        abs_el.append(multi)
+
+        for level, spec in enumerate(level_specs):
+            lvl = OxmlElement('w:lvl')
+            lvl.set(qn('w:ilvl'), str(level))
+
+            start_el = OxmlElement('w:start')
+            start_el.set(qn('w:val'), '1')
+            lvl.append(start_el)
+
+            num_fmt = OxmlElement('w:numFmt')
+            num_fmt.set(qn('w:val'), spec['numFmt'])
+            lvl.append(num_fmt)
+
+            suff = OxmlElement('w:suff')
+            suff.set(qn('w:val'), 'space')
+            lvl.append(suff)
+
+            lvl_text = OxmlElement('w:lvlText')
+            lvl_text.set(qn('w:val'), spec['lvlText'])
+            lvl.append(lvl_text)
+
+            jc = OxmlElement('w:lvlJc')
+            jc.set(qn('w:val'), 'left')
+            lvl.append(jc)
+
+            p_pr = OxmlElement('w:pPr')
+            ind = OxmlElement('w:ind')
+            ind.set(qn('w:left'), str(int(round(spec['left'] * 1440))))
+            ind.set(qn('w:hanging'), str(int(round(spec['hanging'] * 1440))))
+            p_pr.append(ind)
+            lvl.append(p_pr)
+
+            if bullet:
+                r_pr = OxmlElement('w:rPr')
+                r_fonts = OxmlElement('w:rFonts')
+                for attr in ('w:ascii', 'w:hAnsi', 'w:eastAsia', 'w:cs'):
+                    r_fonts.set(qn(attr), 'Arial')
+                r_pr.append(r_fonts)
+                color = OxmlElement('w:color')
+                color.set(qn('w:val'), '595959')
+                r_pr.append(color)
+                lvl.append(r_pr)
+
+            abs_el.append(lvl)
+
+        self._append_abstract_num(abs_el)
+        return abs_id
+
+    def _append_abstract_num(self, abs_el):
+        first_num = self._numbering.find(qn('w:num'))
+        if first_num is not None:
+            first_num.addprevious(abs_el)
+            return
+        cleanup = self._numbering.find(qn('w:numIdMacAtCleanup'))
+        if cleanup is not None:
+            cleanup.addprevious(abs_el)
+        else:
+            self._numbering.append(abs_el)
+
+    def _create_num(self, abs_id: int, start: int | None = None, ilvl: int = 0) -> int:
+        num_id = self._next_num_id
+        self._next_num_id += 1
+        num_el = OxmlElement('w:num')
+        num_el.set(qn('w:numId'), str(num_id))
+        abs_ref = OxmlElement('w:abstractNumId')
+        abs_ref.set(qn('w:val'), str(abs_id))
+        num_el.append(abs_ref)
+        if start is not None and start != 1:
+            override = OxmlElement('w:lvlOverride')
+            override.set(qn('w:ilvl'), str(ilvl))
+            start_override = OxmlElement('w:startOverride')
+            start_override.set(qn('w:val'), str(start))
+            override.append(start_override)
+            num_el.append(override)
+        cleanup = self._numbering.find(qn('w:numIdMacAtCleanup'))
+        if cleanup is not None:
+            cleanup.addprevious(num_el)
+        else:
+            self._numbering.append(num_el)
+        return num_id
+
+    def _list_level_metrics(self, mode: str, style: str, level: int) -> tuple[float, float]:
+        if mode == 'ordered':
+            sample = format_ordered_marker(1, style, level)
+        elif style == 'auto_bullets':
+            sample = BULLETS[level % len(BULLETS)]
+        else:
+            sample = BULLET_CHARS.get(style, BULLETS[0])
+        hanging = _marker_width_em(sample) * self.config['font_size'] / 72.0 + LIST_MARKER_GAP_IN
+        left = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN + hanging
+        return hanging, left
+
+    @staticmethod
+    def _apply_num_pr(paragraph, num_id: int, ilvl: int):
+        p_pr = paragraph._p.get_or_add_pPr()
+        num_pr = p_pr.get_or_add_numPr()
+        ilvl_el = num_pr.get_or_add_ilvl()
+        ilvl_el.set(qn('w:val'), str(ilvl))
+        num_id_el = num_pr.get_or_add_numId()
+        num_id_el.set(qn('w:val'), str(num_id))
+
     def _add_list_paragraph(self, inline_token):
         info = self.list_stack[-1]
         level = len(self.list_stack) - 1
         is_first = info['first_para']
-
         task_state = self._extract_task_state(inline_token) if is_first else None
-
-        marker = ''
-        marker_kind = None
-        as_heading = False
         if is_first:
-            if task_state is not None:
-                marker = '☑' if task_state else '☐'
-                marker_kind = 'task'
-            elif (
-                info['type'] == 'bullet'
-                and self.config['bold_list_as_heading']
-                and self._is_bold_only_inline(inline_token)
-            ):
-                # 整行加粗的无序列表项视为小标题：不显示圆点，突出层级
-                as_heading = True
-                info['first_para'] = False
-            elif info['type'] == 'bullet':
-                if self.config['show_bullets']:
-                    marker = BULLETS[level % len(BULLETS)]
-                    marker_kind = 'bullet'
-            else:
-                marker = format_ordered_marker(info['index'], self.config['ordered_style'], level)
-                marker_kind = 'number'
             info['first_para'] = False
 
-        if as_heading:
-            left = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN
-            p = self.doc.add_paragraph(style='ListHeadingVisual')
-            p.paragraph_format.left_indent = Inches(left)
-            p.paragraph_format.first_line_indent = Inches(0)
-            self._strip_heading_markers(inline_token)
+        p = self.doc.add_paragraph(style='ListParagraphVisual')
+        p.paragraph_format.space_after = Pt(3)
+        fs = self.config['font_size']
+
+        # 任务列表：保留复选框语义，不使用普通编号
+        if task_state is not None:
+            marker = '☑' if task_state else '☐'
+            hanging = _marker_width_em(marker) * fs / 72.0 + LIST_MARKER_GAP_IN
+            left_indent = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN + hanging
+            p.paragraph_format.left_indent = Inches(left_indent)
+            if is_first:
+                p.paragraph_format.first_line_indent = Inches(-hanging)
+                p.paragraph_format.tab_stops.add_tab_stop(
+                    Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES
+                )
+                run = p.add_run(marker + '\t')
+                self._apply_run_font(run, BULLET_FONT, fs)
+                run.font.color.rgb = BULLET_COLOR
+            else:
+                p.paragraph_format.first_line_indent = Inches(0)
             self._process_inline(p, inline_token)
             return
 
-        # 根据标记实际宽度计算悬挂距离，让标记与文字紧贴但仍保持对齐
-        width_marker = marker
-        if not width_marker:
-            if info['type'] == 'ordered':
-                width_marker = format_ordered_marker(
-                    max(1, info['index']), self.config['ordered_style'], level
-                )
-            else:
-                width_marker = BULLETS[level % len(BULLETS)]
-        hanging = _marker_width_em(width_marker) * self.config['font_size'] / 72.0
-        hanging += LIST_MARKER_GAP_IN
-        level_start = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN
-        left_indent = level_start + hanging
+        mode = info['effective_mode']
+        style = info['effective_style']
+        num_id = info['num_id']
 
-        p = self.doc.add_paragraph(style='ListParagraphVisual')
-        p.paragraph_format.left_indent = Inches(left_indent)
-        if is_first and marker:
-            p.paragraph_format.first_line_indent = Inches(-hanging)
-            p.paragraph_format.tab_stops.add_tab_stop(
-                Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES
-            )
-        else:
-            # 无标记项（续段或关闭圆点后的无序列表）保持文字对齐，不做悬挂
+        # 不显示任何列表标记：保留层级缩进，不写 numPr
+        if (mode == 'bullet' and style == 'none') or num_id is None:
+            left_indent = LIST_LEVEL_START_IN + level * LIST_LEVEL_STEP_IN
+            p.paragraph_format.left_indent = Inches(left_indent)
             p.paragraph_format.first_line_indent = Inches(0)
-        p.paragraph_format.space_after = Pt(3)
+            self._process_inline(p, inline_token)
+            return
 
-        if marker:
-            run = p.add_run(marker + '\t')
-            if marker_kind in ('bullet', 'task'):
-                self._apply_run_font(run, BULLET_FONT, self.config['font_size'])
-                run.font.color.rgb = BULLET_COLOR
-            else:
-                self._apply_run_font(run, self._body_font, self.config['font_size'])
-
+        hanging, left_indent = self._list_level_metrics(mode, style, level)
+        p.paragraph_format.left_indent = Inches(left_indent)
+        if is_first:
+            p.paragraph_format.first_line_indent = Inches(-hanging)
+            self._apply_num_pr(p, num_id, level)
+            if mode == 'ordered' and num_id == self._heading_num_id:
+                self._heading_num_used = True
+        else:
+            # 列表项内的续段与正文对齐，不再重复编号
+            p.paragraph_format.first_line_indent = Inches(0)
         self._process_inline(p, inline_token)
-
-    @staticmethod
-    def _is_bold_only_inline(inline_token) -> bool:
-        """判断列表项是否整行加粗（- **小标题**），用于转成无圆点小标题。"""
-        children = [
-            c for c in (inline_token.children or [])
-            if not (c.type == 'text' and not c.content.strip())
-        ]
-        if len(children) != 3:
-            return False
-        if children[0].type != 'strong_open' or children[2].type != 'strong_close':
-            return False
-        if children[1].type not in ('text', 'code_inline'):
-            return False
-        text = children[1].content.strip()
-        return bool(text) and len(text) <= 100
 
     def _extract_task_state(self, inline_token) -> bool | None:
         for child in inline_token.children or []:

@@ -463,3 +463,39 @@ select:focus, .modern-input:focus {
 .tab-pane { display: none; }
 .tab-pane.active { display: block; animation: paneFade 0.12s ease-out; }
 @keyframes paneFade { from { opacity: 0; } to { opacity: 1; } }
+/* --- 列表样式页签 --- */
+.settings-hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.65;
+    color: var(--c-text-subtle);
+}
+.list-preview-label {
+    margin-top: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--c-text-subtle);
+}
+.list-marker-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 14px 16px;
+    background: var(--c-bg-alt);
+    border: 1px solid var(--c-border);
+    border-radius: 10px;
+}
+.marker-preview-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--c-text);
+}
+.marker-preview-marker {
+    min-width: 2.2em;
+    color: var(--c-text-subtle);
+    font-family: var(--font-mono);
+}
+.marker-preview-text { color: var(--c-text); }

@@ -55,9 +55,7 @@ DEFAULT_EXPORT_CONFIG = {
     'code_font': 'courier',
     'font_size': 12,
     'page_number': True,
-    'show_bullets': True,
-    'ordered_style': 'decimal',
-    'bold_list_as_heading': True,
+    'list_marker': 'auto',
 }
 
 # ---------------------------------------------------------------------------
