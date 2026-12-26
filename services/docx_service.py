@@ -1,253 +1,934 @@
-import uuid
+"""Markdown -> Word (.docx) 导出引擎。
+
+支持标题、段落、行内样式、链接、图片、引用、分隔线、列表（含嵌套/任务列表）、
+表格、代码块、页码与常用中文排版参数，并对表单输入做范围校验。
+"""
+from __future__ import annotations
+
+import base64
+import io
+import ipaddress
+import logging
+import math
+import re
+import socket
+import urllib.parse
+import urllib.request
+
 from docx import Document
-from docx.shared import Pt, Inches, RGBColor
-from docx.enum.text import WD_LINE_SPACING, WD_TAB_ALIGNMENT, WD_TAB_LEADER, WD_ALIGN_PARAGRAPH
+from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
-from docx.enum.section import WD_ORIENT
-from docx.oxml.ns import qn
+from docx.enum.text import (
+    WD_ALIGN_PARAGRAPH,
+    WD_LINE_SPACING,
+    WD_TAB_ALIGNMENT,
+    WD_TAB_LEADER,
+)
+from docx.image.image import Image as DocxImage
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
 from markdown_it import MarkdownIt
-from config import FONTS_MAP, ALIGNMENT_MAP, SPECIAL_CENTERED_KEYWORDS
 
+from config import (
+    ALIGNMENT_MAP,
+    DEFAULT_EXPORT_CONFIG,
+    FONTS_MAP,
+    SPECIAL_CENTERED_KEYWORDS,
+    settings,
+)
+
+logger = logging.getLogger(__name__)
+
+EMU_PER_INCH = 914400
+MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
+BULLETS = ('●', '○', '■')
+CODE_BG = 'F2F2F2'
+CODE_HEADER_BG = 'E1E4E8'
+TABLE_HEADER_BG = 'E7E6E6'
+QUOTE_BORDER_COLOR = 'B0B0B0'
+HR_COLOR = 'BFBFBF'
+
+
+# ---------------------------------------------------------------------------
+# 配置校验
+# ---------------------------------------------------------------------------
+def _to_float(value, default: float, lo: float, hi: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(lo, min(hi, number))
+
+
+def _to_bool(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text == '':
+        return default
+    return text not in ('0', 'false', 'no', 'off')
+
+
+def normalize_config(raw: dict | None) -> dict:
+    """将前端表单/未知输入收敛为合法配置，非法值回退默认值。"""
+    c = raw or {}
+    cfg = dict(DEFAULT_EXPORT_CONFIG)
+    cfg.update({
+        'page_margin_top': _to_float(c.get('page_margin_top'), cfg['page_margin_top'], 0.2, 3.0),
+        'page_margin_bottom': _to_float(c.get('page_margin_bottom'), cfg['page_margin_bottom'], 0.2, 3.0),
+        'page_margin_left': _to_float(c.get('page_margin_left'), cfg['page_margin_left'], 0.2, 3.0),
+        'page_margin_right': _to_float(c.get('page_margin_right'), cfg['page_margin_right'], 0.2, 3.0),
+        'line_spacing': _to_float(c.get('line_spacing'), cfg['line_spacing'], 0.8, 3.0),
+        'space_before': _to_float(c.get('space_before'), cfg['space_before'], 0.0, 72.0),
+        'space_after': _to_float(c.get('space_after'), cfg['space_after'], 0.0, 72.0),
+        'font_size': _to_float(c.get('font_size'), cfg['font_size'], 8.0, 36.0),
+    })
+    for key in ('body_font', 'heading_font', 'code_font'):
+        value = c.get(key)
+        if value in FONTS_MAP:
+            cfg[key] = value
+    alignment = str(c.get('alignment', cfg['alignment'])).upper()
+    if alignment in ALIGNMENT_MAP:
+        cfg['alignment'] = alignment
+    orientation = str(c.get('orientation', cfg['orientation'])).upper()
+    if orientation in ('PORTRAIT', 'LANDSCAPE'):
+        cfg['orientation'] = orientation
+    indent_style = str(c.get('indent_style', cfg['indent_style']))
+    if indent_style in ('first_line_2', 'none'):
+        cfg['indent_style'] = indent_style
+    cfg['page_number'] = _to_bool(c.get('page_number'), cfg['page_number'])
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# 远程图片安全校验
+# ---------------------------------------------------------------------------
+def _validate_remote_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ('http', 'https'):
+        raise ValueError('仅支持 http/https 图片')
+    host = parsed.hostname
+    if not host:
+        raise ValueError('图片地址缺少主机名')
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    if port not in (80, 443):
+        raise ValueError('图片端口不受支持')
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise ValueError('无法解析图片主机')
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0])
+        candidates = [address]
+        mapped = getattr(address, 'ipv4_mapped', None)
+        if mapped is not None:
+            candidates.append(mapped)
+        for ip in candidates:
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                raise ValueError('禁止访问内网地址')
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_remote_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+# ---------------------------------------------------------------------------
+# 导出器
+# ---------------------------------------------------------------------------
 class DocxGenerator:
-    def __init__(self, markdown_text, config):
-        self.md_text = markdown_text
-        self.config = config
+    def __init__(self, markdown_text: str, config: dict | None = None):
+        self.md_text = markdown_text or ''
+        self.config = normalize_config(config)
         self.doc = Document()
-        self.md_parser = MarkdownIt("gfm-like", {'html': True})
+        self.md_parser = MarkdownIt(
+            'gfm-like',
+            {'html': False, 'linkify': True, 'typographer': False, 'breaks': False},
+        )
+        self.list_stack: list[dict] = []
+        self.quote_depth = 0
+        self._content_width_in = 6.0
+        self._content_height_in = 9.0
+        self._body_font = self._font('body_font')
+        self._heading_font = self._font('heading_font')
+        self._code_font = self._font('code_font')
 
+    def _font(self, key: str) -> dict:
+        return FONTS_MAP.get(self.config.get(key, ''), FONTS_MAP['song'])
+
+    # ------------------------------------------------------------------
+    # 主流程
+    # ------------------------------------------------------------------
     def generate(self):
-        """执行生成流程"""
         self._setup_page_layout()
         self._define_styles()
         self._parse_and_build()
+        self._finalize_document()
         return self.doc
 
     def _setup_page_layout(self):
         section = self.doc.sections[0]
         c = self.config
-        section.top_margin = Inches(float(c.get('page_margin_top', 1.0)))
-        section.bottom_margin = Inches(float(c.get('page_margin_bottom', 1.0)))
-        section.left_margin = Inches(float(c.get('page_margin_left', 1.25)))
-        section.right_margin = Inches(float(c.get('page_margin_right', 1.25)))
-        
-        if c.get('orientation') == 'LANDSCAPE':
+        section.top_margin = Inches(c['page_margin_top'])
+        section.bottom_margin = Inches(c['page_margin_bottom'])
+        section.left_margin = Inches(c['page_margin_left'])
+        section.right_margin = Inches(c['page_margin_right'])
+
+        # 默认 A4 纸张
+        page_width, page_height = 8.27, 11.69
+        if c['orientation'] == 'LANDSCAPE':
             section.orientation = WD_ORIENT.LANDSCAPE
-            section.page_width, section.page_height = section.page_height, section.page_width
+            page_width, page_height = page_height, page_width
         else:
             section.orientation = WD_ORIENT.PORTRAIT
+        section.page_width = Inches(page_width)
+        section.page_height = Inches(page_height)
+
+        self._content_width_in = max(
+            2.0, page_width - c['page_margin_left'] - c['page_margin_right']
+        )
+        self._content_height_in = max(
+            2.0, page_height - c['page_margin_top'] - c['page_margin_bottom']
+        )
 
     def _define_styles(self):
-        """定义文档使用的所有样式"""
         c = self.config
-        body_font = FONTS_MAP.get(c.get('body_font', 'song'), FONTS_MAP['song'])
-        heading_font = FONTS_MAP.get(c.get('heading_font', 'hei'), FONTS_MAP['hei'])
-        code_font = FONTS_MAP.get(c.get('code_font', 'courier'), FONTS_MAP['courier'])
-        
-        fs_pt = float(c.get('font_size', 12))
-        line_spacing = float(c.get('line_spacing', 1.25))
-        
-        # 1. Normal (正文)
-        style = self.doc.styles['Normal']
-        self._set_font(style, body_font, fs_pt)
-        pf = style.paragraph_format
-        pf.alignment = ALIGNMENT_MAP.get(c.get('alignment', 'JUSTIFY'), WD_ALIGN_PARAGRAPH.JUSTIFY)
+        fs = c['font_size']
+
+        # 正文
+        normal = self.doc.styles['Normal']
+        self._set_style_font(normal, self._body_font, fs)
+        pf = normal.paragraph_format
+        pf.alignment = ALIGNMENT_MAP[c['alignment']]
         pf.line_spacing_rule = WD_LINE_SPACING.MULTIPLE
-        pf.line_spacing = line_spacing
-        
-        if c.get('indent_style') == 'first_line_2':
-            pf.first_line_indent = Inches(0.3)
-        
-        pf.space_before = Pt(float(c.get('space_before', 0)))
-        pf.space_after = Pt(float(c.get('space_after', 0)))
+        pf.line_spacing = c['line_spacing']
+        pf.space_before = Pt(c['space_before'])
+        pf.space_after = Pt(c['space_after'])
+        pf.first_line_indent = Pt(fs * 2) if c['indent_style'] == 'first_line_2' else Pt(0)
 
-        # 2. Headings (标题)
-        sizes = [16, 15, 14]
-        for i, level in enumerate([1, 2, 3]):
-            name = f'Final Heading {level}'
-            style = self._get_or_create_style(name)
-            self._set_font(style, heading_font, sizes[i], bold=True)
-            style.paragraph_format.first_line_indent = Inches(0)
-            style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER if level == 1 else WD_ALIGN_PARAGRAPH.LEFT
-            style.paragraph_format.space_before = Pt(24 if level == 1 else 18)
-            style.paragraph_format.space_after = Pt(18 if level == 1 else 12)
+        # 标题 1~6（使用内置样式，保留 Word 大纲级别与导航）
+        heading_sizes = (fs + 8, fs + 5, fs + 3, fs + 2, fs + 1, fs)
+        heading_before = (18, 16, 14, 12, 10, 8)
+        heading_after = (12, 10, 8, 6, 5, 4)
+        for level in range(1, 7):
+            style = self.doc.styles[f'Heading {level}']
+            self._set_style_font(
+                style, self._heading_font, heading_sizes[level - 1],
+                bold=True, color=RGBColor(0, 0, 0),
+            )
+            style.font.italic = False
+            self._write_rfonts(style.element.get_or_add_rPr(), self._heading_font)
+            hpf = style.paragraph_format
+            hpf.first_line_indent = Pt(0)
+            hpf.alignment = WD_ALIGN_PARAGRAPH.CENTER if level == 1 else WD_ALIGN_PARAGRAPH.LEFT
+            hpf.space_before = Pt(heading_before[level - 1])
+            hpf.space_after = Pt(heading_after[level - 1])
+            hpf.line_spacing = 1.15
+            hpf.keep_with_next = True
 
-        # 3. Code Blocks
-        style = self._get_or_create_style('CodeBlockText')
-        self._set_font(style, code_font, max(9, fs_pt - 2))
-        style.paragraph_format.first_line_indent = Inches(0)
-        
-        style = self._get_or_create_style('CodeBlockHeader')
-        style.font.name = 'Arial'
-        style.font.size = Pt(9)
-        style.font.bold = True
-        style.font.color.rgb = RGBColor(60, 60, 60)
+        # 代码块
+        code_style = self._get_or_create_style('CodeBlockText')
+        code_style.base_style = self.doc.styles['Normal']
+        self._set_style_font(code_style, self._code_font, max(9.0, fs - 2))
+        self._write_rfonts(code_style.element.get_or_add_rPr(), self._code_font)
+        cpf = code_style.paragraph_format
+        cpf.first_line_indent = Pt(0)
+        cpf.left_indent = Pt(0)
+        cpf.line_spacing_rule = WD_LINE_SPACING.SINGLE
+        cpf.space_before = Pt(0)
+        cpf.space_after = Pt(0)
+        cpf.alignment = WD_ALIGN_PARAGRAPH.LEFT
 
-        # 4. List Visuals
-        style = self._get_or_create_style('ListParagraphVisual')
-        style.base_style = self.doc.styles['Normal']
-        style.paragraph_format.first_line_indent = Inches(0)
+        header_style = self._get_or_create_style('CodeBlockHeader')
+        header_style.base_style = self.doc.styles['Normal']
+        self._set_style_font(
+            header_style, {'west': 'Arial', 'east': 'Arial'}, 9,
+            bold=True, color=RGBColor(60, 60, 60),
+        )
+        hpf = header_style.paragraph_format
+        hpf.first_line_indent = Pt(0)
+        hpf.space_before = Pt(0)
+        hpf.space_after = Pt(0)
+        hpf.line_spacing_rule = WD_LINE_SPACING.SINGLE
 
+        # 列表
+        list_style = self._get_or_create_style('ListParagraphVisual')
+        list_style.base_style = self.doc.styles['Normal']
+        lpf = list_style.paragraph_format
+        lpf.first_line_indent = Pt(0)
+        lpf.space_before = Pt(0)
+        lpf.space_after = Pt(0)
+        lpf.line_spacing_rule = WD_LINE_SPACING.MULTIPLE
+        lpf.line_spacing = c['line_spacing']
+
+        # 引用
+        quote_style = self._get_or_create_style('QuoteText')
+        quote_style.base_style = self.doc.styles['Normal']
+        qpf = quote_style.paragraph_format
+        qpf.first_line_indent = Pt(0)
+        qpf.left_indent = Inches(0.3)
+        qpf.right_indent = Inches(0.15)
+        qpf.space_before = Pt(4)
+        qpf.space_after = Pt(4)
+
+    def _finalize_document(self):
+        props = self.doc.core_properties
+        match = re.search(r'^#\s+(.+)$', self.md_text, re.MULTILINE)
+        if match:
+            title = re.sub(r'[*_`\[\]()#]', '', match.group(1)).strip()
+            if title:
+                props.title = title[:200]
+        props.author = 'Markdown Master'
+        props.comments = 'Generated by Markdown Master'
+
+        if self.config['page_number']:
+            self._add_page_number_footer()
+
+    def _add_page_number_footer(self):
+        footer = self.doc.sections[0].footer
+        p = footer.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.first_line_indent = Pt(0)
+
+        def add_text(text: str):
+            run = p.add_run(text)
+            self._apply_run_font(run, self._body_font, 9)
+
+        add_text('第 ')
+        self._append_field(p, 'PAGE', '1')
+        add_text(' 页')
+
+    def _append_field(self, paragraph, field: str, placeholder: str):
+        def styled_run():
+            run = paragraph.add_run()
+            self._apply_run_font(run, self._body_font, 9)
+            return run
+
+        run = styled_run()
+        begin = OxmlElement('w:fldChar')
+        begin.set(qn('w:fldCharType'), 'begin')
+        run._r.append(begin)
+
+        run = styled_run()
+        instr = OxmlElement('w:instrText')
+        instr.set(qn('xml:space'), 'preserve')
+        instr.text = f' {field} '
+        run._r.append(instr)
+
+        run = styled_run()
+        sep = OxmlElement('w:fldChar')
+        sep.set(qn('w:fldCharType'), 'separate')
+        run._r.append(sep)
+
+        run = styled_run()
+        text = OxmlElement('w:t')
+        text.text = placeholder
+        run._r.append(text)
+
+        run = styled_run()
+        end = OxmlElement('w:fldChar')
+        end.set(qn('w:fldCharType'), 'end')
+        run._r.append(end)
+
+    # ------------------------------------------------------------------
+    # 解析与构建
+    # ------------------------------------------------------------------
     def _parse_and_build(self):
-        """解析 Markdown Token 并构建文档"""
         tokens = self.md_parser.parse(self.md_text)
-        list_stack = []
         i = 0
-        
         while i < len(tokens):
             token = tokens[i]
-            
-            # 列表状态管理
-            if token.type in ('bullet_list_open', 'ordered_list_open'):
-                start = token.attrs.get('start', 1) if token.attrs else 1
-                list_stack.append({'type': 'ordered' if 'ordered' in token.type else 'bullet', 'index': int(start) - 1})
-                i += 1; continue
-            elif token.type in ('bullet_list_close', 'ordered_list_close'):
-                if list_stack: list_stack.pop()
-                i += 1; continue
-            elif token.type == 'list_item_open':
-                if list_stack: list_stack[-1]['index'] += 1
-                i += 1; continue
-            elif token.type == 'list_item_close':
-                i += 1; continue
+            t = token.type
 
-            # 内容处理
-            if token.type == 'heading_open':
-                level = int(token.tag[1:])
-                self._add_heading(tokens[i+1], level)
+            if t == 'bullet_list_open':
+                self.list_stack.append({'type': 'bullet', 'index': 0, 'first_para': False})
+                i += 1
+            elif t == 'ordered_list_open':
+                try:
+                    start = int((token.attrs or {}).get('start', 1))
+                except (TypeError, ValueError):
+                    start = 1
+                self.list_stack.append({
+                    'type': 'ordered', 'index': start - 1, 'first_para': False,
+                })
+                i += 1
+            elif t in ('bullet_list_close', 'ordered_list_close'):
+                if self.list_stack:
+                    self.list_stack.pop()
+                i += 1
+            elif t == 'list_item_open':
+                if self.list_stack:
+                    self.list_stack[-1]['index'] += 1
+                    self.list_stack[-1]['first_para'] = True
+                i += 1
+            elif t == 'list_item_close':
+                i += 1
+            elif t == 'blockquote_open':
+                self.quote_depth += 1
+                i += 1
+            elif t == 'blockquote_close':
+                self.quote_depth = max(0, self.quote_depth - 1)
+                i += 1
+            elif t == 'heading_open':
+                try:
+                    level = int(token.tag[1:])
+                except (ValueError, IndexError):
+                    level = 1
+                inline = tokens[i + 1] if i + 1 < len(tokens) else None
+                if inline is not None:
+                    self._add_heading(inline, level)
                 i += 3
-            
-            elif token.type == 'paragraph_open':
-                self._add_paragraph(tokens[i+1], list_stack)
+            elif t == 'paragraph_open':
+                inline = tokens[i + 1] if i + 1 < len(tokens) else None
+                if inline is not None:
+                    if self.list_stack:
+                        self._add_list_paragraph(inline)
+                    else:
+                        self._add_paragraph(inline)
                 i += 3
-            
-            elif token.type == 'table_open':
+            elif t == 'table_open':
                 i = self._process_table(tokens, i)
-            
-            elif token.type in ('fence', 'code_block'):
+            elif t in ('fence', 'code_block'):
                 self._add_code_block(token)
+                i += 1
+            elif t == 'hr':
+                self._add_horizontal_rule()
                 i += 1
             else:
                 i += 1
 
-    # --- Helpers ---
-    def _set_font(self, style, font_config, size_pt, bold=False):
+    # ------------------------------------------------------------------
+    # 块级元素
+    # ------------------------------------------------------------------
+    def _add_heading(self, inline_token, level: int):
+        level = max(1, min(6, level))
+        p = self.doc.add_paragraph(style=f'Heading {level}')
+        content = (inline_token.content or '').strip()
+        if content in SPECIAL_CENTERED_KEYWORDS:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        self._process_inline(p, inline_token, base_bold=True)
+
+    def _add_paragraph(self, inline_token):
+        content = (inline_token.content or '').strip()
+        if self.quote_depth > 0:
+            p = self.doc.add_paragraph(style='QuoteText')
+            self._set_quote_paragraph(p, self.quote_depth)
+        else:
+            p = self.doc.add_paragraph()
+        if content in SPECIAL_CENTERED_KEYWORDS:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        self._process_inline(p, inline_token)
+
+    def _set_quote_paragraph(self, paragraph, depth: int):
+        pPr = paragraph._p.get_or_add_pPr()
+        pBdr = pPr.find(qn('w:pBdr'))
+        if pBdr is None:
+            pBdr = OxmlElement('w:pBdr')
+            pPr.append(pBdr)
+        left = OxmlElement('w:left')
+        left.set(qn('w:val'), 'single')
+        left.set(qn('w:sz'), '18')
+        left.set(qn('w:space'), '8')
+        left.set(qn('w:color'), QUOTE_BORDER_COLOR)
+        pBdr.append(left)
+        paragraph.paragraph_format.left_indent = Inches(0.25 * depth + 0.15)
+        paragraph.paragraph_format.right_indent = Inches(0.15)
+        paragraph.paragraph_format.first_line_indent = Pt(0)
+
+    def _add_horizontal_rule(self):
+        p = self.doc.add_paragraph()
+        pPr = p._p.get_or_add_pPr()
+        pBdr = OxmlElement('w:pBdr')
+        bottom = OxmlElement('w:bottom')
+        bottom.set(qn('w:val'), 'single')
+        bottom.set(qn('w:sz'), '6')
+        bottom.set(qn('w:space'), '1')
+        bottom.set(qn('w:color'), HR_COLOR)
+        pBdr.append(bottom)
+        pPr.append(pBdr)
+        p.paragraph_format.space_before = Pt(6)
+        p.paragraph_format.space_after = Pt(12)
+        p.paragraph_format.first_line_indent = Pt(0)
+
+    def _add_list_paragraph(self, inline_token):
+        info = self.list_stack[-1]
+        level = len(self.list_stack) - 1
+        is_first = info['first_para']
+
+        task_state = self._extract_task_state(inline_token) if is_first else None
+
+        p = self.doc.add_paragraph(style='ListParagraphVisual')
+        if is_first:
+            left_indent = 0.3 + level * 0.28
+            p.paragraph_format.left_indent = Inches(left_indent)
+            p.paragraph_format.first_line_indent = Inches(-0.28)
+            p.paragraph_format.tab_stops.add_tab_stop(
+                Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES
+            )
+        else:
+            # 列表项内的续段与首段文字对齐，不再缩进出悬挂
+            p.paragraph_format.left_indent = Inches(0.58 + level * 0.28)
+            p.paragraph_format.first_line_indent = Inches(0)
+        p.paragraph_format.space_after = Pt(2)
+
+        marker = ''
+        if is_first:
+            if task_state is not None:
+                marker = '☑' if task_state else '☐'
+            elif info['type'] == 'bullet':
+                marker = BULLETS[level % len(BULLETS)]
+            else:
+                marker = f"{info['index']}."
+            info['first_para'] = False
+        if marker:
+            run = p.add_run(marker + '\t')
+            self._apply_run_font(run, {'west': 'Times New Roman', 'east': '宋体'}, self.config['font_size'])
+
+        self._process_inline(p, inline_token)
+
+    def _extract_task_state(self, inline_token) -> bool | None:
+        for child in inline_token.children or []:
+            if child.type == 'text':
+                match = re.match(r'^\[([ xX])\](?:\s+|$)', child.content)
+                if match:
+                    child.content = child.content[match.end():]
+                    return match.group(1).lower() == 'x'
+                return None
+            if child.type in ('softbreak', 'hardbreak'):
+                continue
+            return None
+        return None
+
+    def _add_code_block(self, token):
+        code = (token.content or '').rstrip('\n')
+        info = (token.info or '').strip()
+        lang = info.split()[0] if info else 'Code'
+
+        table = self.doc.add_table(rows=2, cols=1)
+        table.style = 'Table Grid'
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.autofit = False
+        width = Inches(self._content_width_in)
+        table.columns[0].width = width
+        for row in table.rows:
+            row.cells[0].width = width
+
+        header_cell = table.cell(0, 0)
+        self._shade_cell(header_cell, CODE_HEADER_BG)
+        header_p = header_cell.paragraphs[0]
+        header_p.style = 'CodeBlockHeader'
+        header_p.paragraph_format.space_before = Pt(2)
+        header_p.paragraph_format.space_after = Pt(2)
+        header_p.add_run(lang)
+
+        body_cell = table.cell(1, 0)
+        self._shade_cell(body_cell, CODE_BG)
+        body_p = body_cell.paragraphs[0]
+        body_p.style = 'CodeBlockText'
+        body_p.paragraph_format.space_before = Pt(4)
+        body_p.paragraph_format.space_after = Pt(4)
+        run = body_p.add_run(code if code else ' ')
+        self._apply_run_font(run, self._code_font, max(9.0, self.config['font_size'] - 2))
+
+    def _process_table(self, tokens, start_index):
+        j = start_index + 1
+        rows: list[list[dict]] = []
+        current_row: list[dict] | None = None
+
+        while j < len(tokens) and tokens[j].type != 'table_close':
+            tok = tokens[j]
+            if tok.type == 'tr_open':
+                current_row = []
+            elif tok.type == 'tr_close':
+                if current_row is not None:
+                    rows.append(current_row)
+                current_row = None
+            elif tok.type in ('th_open', 'td_open'):
+                inline = None
+                if j + 1 < len(tokens) and tokens[j + 1].type == 'inline':
+                    inline = tokens[j + 1]
+                if current_row is not None:
+                    current_row.append({
+                        'inline': inline,
+                        'header': tok.type == 'th_open',
+                        'align': self._parse_align(tok.attrs),
+                    })
+            j += 1
+
+        if not rows:
+            return j + 1
+
+        num_cols = max(len(r) for r in rows)
+        if num_cols == 0:
+            return j + 1
+
+        weights = [4] * num_cols
+        for row in rows:
+            for col, cell_spec in enumerate(row):
+                text = (cell_spec['inline'].content if cell_spec['inline'] else '') or ''
+                weights[col] = max(weights[col], min(len(text.strip()), 50))
+        widths = self._column_widths(weights, self._content_width_in)
+
+        table = self.doc.add_table(rows=len(rows), cols=num_cols)
+        table.style = 'Table Grid'
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.autofit = False
+        for col in range(num_cols):
+            table.columns[col].width = Inches(widths[col])
+
+        for r_idx, row in enumerate(rows):
+            row_is_header = bool(row) and all(cell['header'] for cell in row)
+            for c_idx in range(num_cols):
+                cell = table.cell(r_idx, c_idx)
+                cell.width = Inches(widths[c_idx])
+                cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+                p = cell.paragraphs[0]
+                pf = p.paragraph_format
+                pf.first_line_indent = Pt(0)
+                pf.space_before = Pt(2)
+                pf.space_after = Pt(2)
+                pf.line_spacing = 1.15
+
+                if c_idx < len(row):
+                    spec = row[c_idx]
+                    if spec['inline'] is not None:
+                        self._process_inline(p, spec['inline'], base_bold=spec['header'])
+                    if spec['header']:
+                        self._shade_cell(cell, TABLE_HEADER_BG)
+                    if spec['align']:
+                        p.alignment = ALIGNMENT_MAP[spec['align']]
+                    elif row_is_header:
+                        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    else:
+                        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                else:
+                    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+
+        self._set_repeat_table_header(table)
+        return j + 1
+
+    @staticmethod
+    def _parse_align(attrs) -> str | None:
+        if not attrs:
+            return None
+        style = attrs.get('style', '') if isinstance(attrs, dict) else ''
+        match = re.search(r'text-align\s*:\s*(left|right|center)', style, re.IGNORECASE)
+        if match:
+            return match.group(1).upper()
+        return None
+
+    @staticmethod
+    def _column_widths(weights: list[int], total_width: float) -> list[float]:
+        min_width = 0.6
+        count = len(weights)
+        if count * min_width >= total_width:
+            return [total_width / count] * count
+        raw = [max(4, w) for w in weights]
+        raw_sum = sum(raw)
+        widths = [max(min_width, total_width * w / raw_sum) for w in raw]
+        # 处理最小宽度导致的总和溢出，从最宽列按比例回收
+        overflow = sum(widths) - total_width
+        while overflow > 1e-6:
+            idx = max(range(count), key=lambda k: widths[k])
+            reducible = widths[idx] - min_width
+            if reducible <= 1e-9:
+                break
+            cut = min(reducible, overflow)
+            widths[idx] -= cut
+            overflow -= cut
+        return widths
+
+    @staticmethod
+    def _set_repeat_table_header(table):
+        if not table.rows:
+            return
+        tr = table.rows[0]._tr
+        trPr = tr.get_or_add_trPr()
+        header = OxmlElement('w:tblHeader')
+        header.set(qn('w:val'), 'true')
+        trPr.append(header)
+
+    # ------------------------------------------------------------------
+    # 行内元素
+    # ------------------------------------------------------------------
+    def _process_inline(self, paragraph, inline_token, base_bold: bool = False):
+        if not inline_token.children:
+            if inline_token.content:
+                run = paragraph.add_run(inline_token.content)
+                if base_bold:
+                    run.bold = True
+            return
+
+        bold = base_bold
+        italic = False
+        strike = False
+        link_url: str | None = None
+        link_stack: list[str | None] = []
+
+        for child in inline_token.children:
+            ctype = child.type
+            if ctype == 'text':
+                text = child.content
+                if not text:
+                    continue
+                if link_url:
+                    self._add_hyperlink(
+                        paragraph, text, link_url,
+                        bold=bold, italic=italic, strike=strike,
+                    )
+                else:
+                    run = paragraph.add_run(text)
+                    if bold:
+                        run.bold = True
+                    if italic:
+                        run.italic = True
+                    if strike:
+                        run.font.strike = True
+                continue
+
+            if ctype == 'code_inline':
+                if link_url:
+                    self._add_hyperlink(
+                        paragraph, child.content, link_url,
+                        bold=bold, italic=italic, strike=strike, code=True,
+                    )
+                else:
+                    run = paragraph.add_run(child.content)
+                    self._style_inline_code(run)
+                    if bold:
+                        run.bold = True
+                    if italic:
+                        run.italic = True
+                    if strike:
+                        run.font.strike = True
+                continue
+
+            if ctype == 'strong_open':
+                bold = True
+            elif ctype == 'strong_close':
+                bold = base_bold
+            elif ctype == 'em_open':
+                italic = True
+            elif ctype == 'em_close':
+                italic = False
+            elif ctype == 's_open':
+                strike = True
+            elif ctype == 's_close':
+                strike = False
+            elif ctype == 'softbreak':
+                paragraph.add_run(' ')
+            elif ctype == 'hardbreak':
+                run = paragraph.add_run()
+                run.add_break()
+            elif ctype == 'link_open':
+                href = str((child.attrs or {}).get('href', '')).strip()
+                link_stack.append(link_url)
+                link_url = href if self._is_safe_url(href) else None
+            elif ctype == 'link_close':
+                link_url = link_stack.pop() if link_stack else None
+            elif ctype == 'image':
+                attrs = child.attrs or {}
+                alt = child.content or attrs.get('alt', '')
+                src = str(attrs.get('src', '')).strip()
+                self._add_image(paragraph, src, alt)
+            elif ctype == 'html_inline':
+                run = paragraph.add_run(child.content)
+                if bold:
+                    run.bold = True
+                if italic:
+                    run.italic = True
+                if strike:
+                    run.font.strike = True
+            else:
+                if child.content:
+                    run = paragraph.add_run(child.content)
+                    if bold:
+                        run.bold = True
+                    if italic:
+                        run.italic = True
+                    if strike:
+                        run.font.strike = True
+
+    @staticmethod
+    def _is_safe_url(url: str) -> bool:
+        if not url or any(ord(ch) < 32 for ch in url):
+            return False
+        try:
+            scheme = urllib.parse.urlsplit(url).scheme.lower()
+        except ValueError:
+            return False
+        return scheme in ('http', 'https', 'mailto', 'tel')
+
+    def _add_hyperlink(
+        self, paragraph, text: str, url: str,
+        bold: bool = False, italic: bool = False, strike: bool = False,
+        code: bool = False,
+    ):
+        try:
+            r_id = paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True)
+        except Exception:
+            run = paragraph.add_run(text)
+            if bold:
+                run.bold = True
+            if italic:
+                run.italic = True
+            if strike:
+                run.font.strike = True
+            return
+
+        hyperlink = OxmlElement('w:hyperlink')
+        hyperlink.set(qn('r:id'), r_id)
+        run = paragraph.add_run(text)
+        if bold:
+            run.bold = True
+        if italic:
+            run.italic = True
+        if strike:
+            run.font.strike = True
+        if code:
+            self._style_inline_code(run)
+        else:
+            run.font.color.rgb = RGBColor(0x05, 0x63, 0xC1)
+            run.font.underline = True
+
+        run._r.getparent().remove(run._r)
+        hyperlink.append(run._r)
+        paragraph._p.append(hyperlink)
+
+    def _style_inline_code(self, run):
+        fs = self.config['font_size']
+        self._apply_run_font(run, self._code_font, max(8.5, fs - 1.5))
+        rpr = run._element.get_or_add_rPr()
+        shd = OxmlElement('w:shd')
+        shd.set(qn('w:val'), 'clear')
+        shd.set(qn('w:color'), 'auto')
+        shd.set(qn('w:fill'), CODE_BG)
+        rpr.append(shd)
+
+    def _add_image(self, paragraph, src: str, alt: str):
+        if not src:
+            self._add_image_placeholder(paragraph, alt, src)
+            return
+        try:
+            if src.startswith('data:'):
+                data = self._decode_data_uri(src)
+            elif src.lower().startswith(('http://', 'https://')):
+                if not settings.allow_remote_images:
+                    raise ValueError('远程图片未启用')
+                data = self._fetch_remote_image(src)
+            else:
+                raise ValueError('仅支持 data URI 与 http(s) 图片')
+            image = DocxImage.from_blob(data)
+            max_width_emu = int(self._content_width_in * EMU_PER_INCH)
+            max_height_emu = int(self._content_height_in * 0.8 * EMU_PER_INCH)
+            width_emu, height_emu = image.width, image.height
+            scale = 1.0
+            if width_emu > max_width_emu:
+                scale = min(scale, max_width_emu / width_emu)
+            if height_emu > max_height_emu:
+                scale = min(scale, max_height_emu / height_emu)
+            final_width = int(width_emu * scale)
+            paragraph.add_run().add_picture(io.BytesIO(data), width=final_width)
+        except Exception as exc:
+            logger.info('Image embed failed (%s): %s', alt or src[:80], exc)
+            self._add_image_placeholder(paragraph, alt, src)
+
+    def _add_image_placeholder(self, paragraph, alt: str, src: str):
+        label = f'[图片: {alt}]' if alt else '[图片]'
+        run = paragraph.add_run(label)
+        run.italic = True
+        run.font.color.rgb = RGBColor(0x80, 0x80, 0x80)
+        if src and not alt:
+            # 保留来源提示但不暴露过长 URL
+            pass
+
+    @staticmethod
+    def _decode_data_uri(src: str) -> bytes:
+        header, sep, payload = src.partition(',')
+        if not sep or ';base64' not in header.lower():
+            raise ValueError('不支持的 data URI')
+        data = base64.b64decode(payload, validate=True)
+        if len(data) > MAX_REMOTE_IMAGE_BYTES:
+            raise ValueError('图片过大')
+        return data
+
+    @staticmethod
+    def _fetch_remote_image(url: str) -> bytes:
+        _validate_remote_url(url)
+        opener = urllib.request.build_opener(_SafeRedirectHandler())
+        request = urllib.request.Request(
+            url,
+            headers={
+                'User-Agent': 'MarkdownMaster/1.0',
+                'Accept': 'image/*',
+            },
+        )
+        with opener.open(request, timeout=5) as response:
+            content_type = response.headers.get_content_type()
+            if not content_type.startswith('image/'):
+                raise ValueError('返回内容不是图片')
+            data = response.read(MAX_REMOTE_IMAGE_BYTES + 1)
+        if len(data) > MAX_REMOTE_IMAGE_BYTES:
+            raise ValueError('图片过大')
+        return data
+
+    # ------------------------------------------------------------------
+    # 样式 / OOXML 辅助
+    # ------------------------------------------------------------------
+    def _set_style_font(
+        self, style, font_config: dict, size_pt: float,
+        bold: bool = False, color: RGBColor | None = None,
+    ):
         style.font.name = font_config['west']
         style.font.size = Pt(size_pt)
         style.font.bold = bold
-        style._element.rPr.rFonts.set(qn('w:eastAsia'), font_config['east'])
+        if color is not None:
+            style.font.color.rgb = color
+        self._write_rfonts(style.element.get_or_add_rPr(), font_config)
 
-    def _get_or_create_style(self, name, style_type=WD_STYLE_TYPE.PARAGRAPH):
+    @staticmethod
+    def _write_rfonts(rpr, font_config: dict):
+        rfonts = rpr.find(qn('w:rFonts'))
+        if rfonts is None:
+            rfonts = OxmlElement('w:rFonts')
+            rpr.insert(0, rfonts)
+        rfonts.set(qn('w:ascii'), font_config['west'])
+        rfonts.set(qn('w:hAnsi'), font_config['west'])
+        rfonts.set(qn('w:eastAsia'), font_config['east'])
+        rfonts.set(qn('w:cs'), font_config['west'])
+
+    def _apply_run_font(self, run, font_config: dict, size_pt: float | None = None):
+        run.font.name = font_config['west']
+        if size_pt is not None:
+            run.font.size = Pt(size_pt)
+        rpr = run._element.get_or_add_rPr()
+        self._write_rfonts(rpr, font_config)
+
+    def _get_or_create_style(self, name: str, style_type=WD_STYLE_TYPE.PARAGRAPH):
         if name not in self.doc.styles:
             return self.doc.styles.add_style(name, style_type)
         return self.doc.styles[name]
 
-    def _process_inline(self, paragraph, inline_token):
-        if not inline_token.children:
-            if inline_token.content: paragraph.add_run(inline_token.content)
-            return
-        
-        is_bold = False
-        is_italic = False
-        
-        for child in inline_token.children:
-            if child.type == 'text':
-                run = paragraph.add_run(child.content)
-                run.bold = is_bold
-                run.italic = is_italic
-            elif child.type == 'strong_open': is_bold = True
-            elif child.type == 'strong_close': is_bold = False
-            elif child.type == 'em_open': is_italic = True
-            elif child.type == 'em_close': is_italic = False
-            elif child.type == 'code_inline':
-                run = paragraph.add_run(child.content)
-                run.font.name = 'Courier New'
-
-    def _add_heading(self, inline_token, level):
-        style = f'Final Heading {level}' if 1 <= level <= 3 else 'Normal'
-        p = self.doc.add_paragraph(style=style)
-        content = inline_token.content.strip()
-        if content in SPECIAL_CENTERED_KEYWORDS:
-            p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        self._process_inline(p, inline_token)
-
-    def _add_paragraph(self, inline_token, list_stack):
-        if list_stack:
-            p = self.doc.add_paragraph(style='ListParagraphVisual')
-            self._handle_list_indent(p, list_stack)
-        else:
-            p = self.doc.add_paragraph()
-            if inline_token.content.strip() in SPECIAL_CENTERED_KEYWORDS:
-                p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        
-        self._process_inline(p, inline_token)
-
-    def _handle_list_indent(self, paragraph, list_stack):
-        level = len(list_stack) - 1
-        current = list_stack[-1]
-        
-        base = 0.15 if self.config.get('indent_style') == 'first_line_2' else 0.0
-        left_indent = base + 0.22 + (level * 0.22)
-        
-        paragraph.paragraph_format.left_indent = Inches(left_indent)
-        paragraph.paragraph_format.first_line_indent = Inches(-0.22)
-        paragraph.paragraph_format.tab_stops.add_tab_stop(Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES)
-        
-        prefix = ["●", "○", "■"][level % 3] if current['type'] == 'bullet' else f"{current['index']}."
-        paragraph.add_run(f"{prefix}\t").font.name = 'Times New Roman'
-
-    def _add_code_block(self, token):
-        table = self.doc.add_table(rows=2, cols=1)
-        table.style = 'Table Grid'
-        
-        # Header
-        cell = table.cell(0, 0)
-        self._set_shading(cell, 'D9D9D9')
-        p = cell.paragraphs[0]
-        p.style = 'CodeBlockHeader'
-        p.add_run(token.info.strip() if token.info else "Code")
-        
-        # Content
-        cell = table.cell(1, 0)
-        self._set_shading(cell, 'F2F2F2')
-        p = cell.paragraphs[0]
-        p.style = 'CodeBlockText'
-        p.text = token.content.rstrip()
-
-    def _process_table(self, tokens, start_index):
-        # 简化版表格处理逻辑
-        # 实际代码中需要遍历 tokens 直到 table_close
-        # 这里为了演示简洁省略部分遍历逻辑，实际可参考原代码迁移
-        # 寻找 table_close
-        j = start_index + 1
-        rows_data = []
-        current_row = []
-        
-        while j < len(tokens) and tokens[j].type != 'table_close':
-            tok = tokens[j]
-            if tok.type == 'tr_open': current_row = []
-            elif tok.type in ('th_open', 'td_open'):
-                if j+1 < len(tokens) and tokens[j+1].type == 'inline':
-                    current_row.append(tokens[j+1])
-            elif tok.type == 'tr_close':
-                rows_data.append(current_row)
-            j += 1
-        
-        if rows_data:
-            table = self.doc.add_table(rows=len(rows_data), cols=len(rows_data[0]))
-            table.style = 'Table Grid'
-            table.alignment = WD_TABLE_ALIGNMENT.CENTER
-            for r, row in enumerate(rows_data):
-                for c, token in enumerate(row):
-                    if c < len(table.columns):
-                        p = table.cell(r, c).paragraphs[0]
-                        self._process_inline(p, token)
-        
-        return j + 1
-
-    def _set_shading(self, cell, color):
+    @staticmethod
+    def _shade_cell(cell, color: str):
         tc_pr = cell._tc.get_or_add_tcPr()
+        for existing in tc_pr.findall(qn('w:shd')):
+            tc_pr.remove(existing)
         shd = OxmlElement('w:shd')
         shd.set(qn('w:val'), 'clear')
         shd.set(qn('w:color'), 'auto')
