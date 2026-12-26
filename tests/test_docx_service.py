@@ -115,7 +115,7 @@ class DocxServiceTests(unittest.TestCase):
         self.assertFalse(any('[ ]' in t or '[x]' in t for t in texts))
         self.assertIn('多段续', '\n'.join(texts))
         cont = [p for p in paragraphs if p.text == '多段续'][0]
-        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.34, places=2)
+        self.assertAlmostEqual(cont.paragraph_format.left_indent.inches, 0.30, places=2)
         self.assertEqual(cont.paragraph_format.first_line_indent, Pt(0))
 
     def test_heading_has_no_bullet_and_show_bullets_toggle(self):
@@ -149,9 +149,19 @@ class DocxServiceTests(unittest.TestCase):
         self.assertIn('1.\t编号项', texts)
         self.assertFalse(any(t.startswith(('•', '●', '◦', '▪')) for t in texts))
         bullet_para = [p for p in doc_off.paragraphs if p.text == '并列句子 A'][0]
-        self.assertAlmostEqual(bullet_para.paragraph_format.left_indent.inches, 0.34, places=2)
+        self.assertAlmostEqual(bullet_para.paragraph_format.left_indent.inches, 0.30, places=2)
         self.assertEqual(bullet_para.paragraph_format.first_line_indent, Pt(0))
         self.assertEqual(normalize_config({'show_bullets': '0'})['show_bullets'], False)
+
+    def test_heading_strips_leading_and_trailing_bullet_characters(self):
+        doc = build_doc('# • 标题一 •\n\n## ● 标题二\n\n### - 标题三\n\n#### 正常标题')
+        texts = [p.text for p in doc.paragraphs if p.text.strip()]
+        self.assertEqual(texts, ['标题一', '标题二', '标题三', '正常标题'])
+        # 悬空间距缩小：0.30 - 0.20 = 0.10 起始，正文从 0.30 开始
+        bullet_doc = build_doc('- 并列项')
+        bp = [p for p in bullet_doc.paragraphs if '并列项' in p.text][0]
+        self.assertAlmostEqual(bp.paragraph_format.left_indent.inches, 0.30, places=2)
+        self.assertAlmostEqual(bp.paragraph_format.first_line_indent.inches, -0.20, places=2)
 
     def test_table_and_code_block(self):
         md = (

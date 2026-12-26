@@ -428,10 +428,49 @@ class DocxGenerator:
             pPr.remove(numPr)
         p.paragraph_format.left_indent = Inches(0)
         p.paragraph_format.first_line_indent = Pt(0)
+        self._strip_heading_markers(inline_token)
         content = (inline_token.content or '').strip()
         if content in SPECIAL_CENTERED_KEYWORDS:
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         self._process_inline(p, inline_token, base_bold=True)
+
+    @staticmethod
+    def _strip_heading_markers(inline_token):
+        """清理标题文字首尾自带的项目符号（如 AI/复制文本常见的 • 标题 •）。"""
+        children = inline_token.children or []
+        text_children = [c for c in children if c.type == 'text']
+        if not text_children:
+            return
+        first = text_children[0]
+        last = text_children[-1]
+
+        # 先去掉首部项目符号 / 字面量 "- "、"* "
+        new_first = re.sub(r'^\s*[•●◦▪■□◆◇·・]+\s*', '', first.content)
+        if new_first == first.content:
+            new_first = re.sub(r'^\s*[-*]\s+', '', first.content)
+        # 去掉尾部多余的项目符号
+        if first is last:
+            new_first = re.sub(r'\s*[•●◦▪■□◆◇·・]+\s*$', '', new_first)
+        new_last = re.sub(r'\s*[•●◦▪■□◆◇·・]+\s*$', '', last.content)
+
+        # 防止清理后标题变空
+        remaining = []
+        for child in children:
+            if child is first:
+                remaining.append(new_first)
+            elif child is last:
+                remaining.append(new_last)
+            elif child.type == 'text':
+                remaining.append(child.content)
+        if not ''.join(remaining).strip():
+            return
+        first.content = new_first
+        if last is not first:
+            last.content = new_last
+        # 同步纯文本内容，供居中关键词等判断使用
+        inline_token.content = ''.join(
+            c.content for c in children if c.type in ('text', 'code_inline')
+        )
 
     def _add_paragraph(self, inline_token):
         content = (inline_token.content or '').strip()
@@ -498,11 +537,11 @@ class DocxGenerator:
             info['first_para'] = False
 
         p = self.doc.add_paragraph(style='ListParagraphVisual')
-        left_indent = 0.34 + level * 0.30
+        left_indent = 0.30 + level * 0.28
         if is_first and marker:
             # 悬挂缩进：标记在左，正文统一从 left_indent 对齐，换行也准确对齐
             p.paragraph_format.left_indent = Inches(left_indent)
-            p.paragraph_format.first_line_indent = Inches(-0.28)
+            p.paragraph_format.first_line_indent = Inches(-0.20)
             p.paragraph_format.tab_stops.add_tab_stop(
                 Inches(left_indent), WD_TAB_ALIGNMENT.LEFT, WD_TAB_LEADER.SPACES
             )
