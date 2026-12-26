@@ -34,7 +34,6 @@ body {
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
-    transition: background-color 0.3s, color 0.3s;
 }
 
 /* 打印样式 (全局重置) */

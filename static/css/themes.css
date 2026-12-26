@@ -3,7 +3,8 @@ html.dark-mode {
     color-scheme: dark;
 }
 
-/* --- 深色模式变量 --- */
+/* --- 深色模式变量（html 类名用于首屏无闪，body 类名向后兼容） --- */
+html.dark-mode,
 body.dark-mode {
     color-scheme: dark;
     --c-bg: #0d1117;

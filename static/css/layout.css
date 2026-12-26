@@ -7,7 +7,6 @@
     align-items: center;
     justify-content: space-between;
     border-bottom: 1px solid var(--c-border);
-    transition: background-color 0.3s, border-color 0.3s;
     position: relative;
     z-index: 10;
 }
@@ -35,7 +34,7 @@
 .main-container { display: flex; flex: 1; overflow: hidden; user-select: none; position: relative; }
 .pane {
     padding: 25px; overflow-y: auto; box-sizing: border-box; background: var(--c-bg);
-    transition: background-color 0.3s; height: 100%; width: 50%;
+    height: 100%; width: 50%;
     position: relative;
 }
 .editor-pane { user-select: text; }

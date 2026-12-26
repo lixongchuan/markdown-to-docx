@@ -47,7 +47,7 @@
     opacity: 0;
     visibility: hidden;
     transform: translateY(20px) scale(0.95);
-    transition: opacity 0.3s, transform 0.3s, visibility 0.3s;
+    transition: opacity 0.16s ease, transform 0.18s ease, visibility 0.16s;
     
     /* 默认位置 (可以通过 JS 覆盖) */
     bottom: 80px;

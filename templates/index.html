@@ -5,6 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="light dark">
     <title>Markdown Master</title>
+    <script>
+        // 在首屏渲染前应用主题，避免暗色用户刷新时闪白
+        (function () {
+            try {
+                var saved = localStorage.getItem('theme');
+                var dark = saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                if (dark) document.documentElement.classList.add('dark-mode');
+            } catch (e) {}
+        })();
+    </script>
     
     <!-- 👇 新增：SVG 网页图标 (一个紫色的小 M) -->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>Ⓜ️</text></svg>">
@@ -223,6 +233,13 @@
                                 <span class="slider"></span>
                             </label>
                         </div>
+                        <div class="modern-input-group">
+                            <label>无序列表圆点</label>
+                            <label class="switch">
+                                <input type="checkbox" id="set-show-bullets" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
                     </div>
                 </div>
 
@@ -383,38 +400,44 @@
 
             <hr class="divider">
 
-            <section class="feature-section">
-                <h3>探索未知</h3>
-                <ul class="egg-list">
-                    <li>
-                        <span class="key">像素时光</span>
-                        <span class="desc">连续点击左上角 Logo 3 次，重返 8-bit 时代。</span>
+            <section class="feature-section explore-section">
+                <div class="section-head">
+                    <h3>探索未知</h3>
+                    <span class="section-hint">隐藏交互 · 3</span>
+                </div>
+                <ul class="explore-list">
+                    <li class="explore-item">
+                        <span class="explore-index">01</span>
+                        <div class="explore-body">
+                            <div class="explore-title">像素时光 <span class="explore-tag">点击</span></div>
+                            <p class="explore-desc">连续点击左上角 Logo 3 次，切换 8-bit 像素界面。</p>
+                        </div>
                     </li>
-                    <li>
-                        <span class="key">独角兽魔法</span>
-                        <span class="desc">键盘敲击 Konami 秘籍 (↑↑↓↓←→←→ba)，见证魔法色彩。</span>
+                    <li class="explore-item">
+                        <span class="explore-index">02</span>
+                        <div class="explore-body">
+                            <div class="explore-title">独角兽模式 <span class="explore-tag">键盘</span></div>
+                            <p class="explore-desc">输入 Konami 秘籍 ↑↑↓↓←→←→ B A，开启彩蛋配色。</p>
+                        </div>
                     </li>
-                    <li>
-                        <span class="key">极客身份</span>
-                        <span class="desc">在登录窗口选择你的力量源泉（咖啡或 Debug），解锁开发者铭牌。</span>
+                    <li class="explore-item">
+                        <span class="explore-index">03</span>
+                        <div class="explore-body">
+                            <div class="explore-title">工作区身份 <span class="explore-tag">本地</span></div>
+                            <p class="explore-desc">点击左下角“登录 / 注册”，选择写作者、开发者或访客身份。</p>
+                        </div>
                     </li>
                 </ul>
             </section>
 
             <section class="feature-section">
                 <h3>能力</h3>
-                <p>它是完全可定制的 Word 导出工具 —— 字体、间距、页边距，皆由你定义。</p>
+                <p>可定制的 Markdown → Word 导出工具，字体、行距、页边距与列表样式均可调整。</p>
             </section>
 
             <section class="feature-section">
-                <h3>思考</h3>
-                <p>
-                    特别鸣谢 <strong>Qwen (通义千问)</strong> 大模型。
-                    <br>
-                    <span style="font-size: 13px; opacity: 0.8; margin-top: 4px; display: block;">
-                        它赋予了这个编辑器思考的能力，是你最得力的数字伙伴。
-                    </span>
-                </p>
+                <h3>鸣谢</h3>
+                <p>模型能力由 <strong>Qwen（通义千问）</strong>提供支持。</p>
             </section>
 
             <!-- Author Card Update -->
